@@ -142,7 +142,9 @@ jobs:
           test -d /System/Library/PreferencePanes/Security.prefPane
           ln -s /System/Library/PreferencePanes/Security.prefPane "dmg/Blocked? Open Privacy & Security"
           tiffutil -cathidpicheck installer/mac_dmg/background.png installer/mac_dmg/background@2x.png -out dmg/.background/background.tiff
-          hdiutil create -volname "$VOL" -srcfolder dmg -ov -format UDRW -fs HFS+ rw.dmg
+          # GitHub's macOS machines sometimes answer "Resource busy" here: try again a few times
+          for n in 1 2 3 4 5; do hdiutil create -volname "$VOL" -srcfolder dmg -ov -format UDRW -fs HFS+ rw.dmg && break; sleep 5; done
+          test -f rw.dmg
           DEV=$(hdiutil attach -readwrite -noverify -noautoopen rw.dmg | grep -E '^/dev/' | head -1 | awk '{print $1}')
           sleep 2
           # the window: the steps on the background, the three files in their places (best effort on the build machine)
