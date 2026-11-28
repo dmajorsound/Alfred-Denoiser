@@ -1,5 +1,5 @@
 // Runs Alfred's sound engine on raw stereo float32 audio, block by block, the way the plug-in does.
-// usage: dsptest in.f32 out.f32 samplerate blocksize [the 25 parameter values in the old slider order]
+// usage: dsptest in.f32 out.f32 samplerate blocksize [the 25 parameter values, in parameter order]
 //   1 Signal dB, 2 Noise dB, 3 Reverb dB, 4 Power, 5 Solo, 6-8 Mute S/N/R, 9 View, 10 Noise thr, 11 Tonal thr,
 //   12-16 band thr, 17 Enhance %, 18 Theme, 19 Delta, 20 Mode (1 = SFX), 21 Preserve %, 22 Analyzer, 23 Spectrum,
 //   24 Engine, 25 Enhance model

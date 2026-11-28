@@ -7,7 +7,7 @@
 // Arithmetic note: every step is written in the order the original script computed it, so the result is the same
 // to the last bit. Where a line has brackets that look unneeded (a + (b - c), a * (b / c)), they keep that order.
 // Two habits of the original are kept on purpose:
-//  - stored values drop denormals and inf/NaN (flush), as REAPER's EEL2 does on every store;
+//  - stored values drop denormals and inf/NaN (flush);
 //  - "equal" compares with a tolerance of 0.00001, and a value counts as true from 0.00001 on.
 namespace
 {
@@ -89,7 +89,7 @@ namespace
 
     double bandStep(double lf, double edge) { return std::max(0.0, std::min(1.0, (lf - edge + 0.05) / 0.1)); }
 
-    // the complex FFT of n points on interleaved (re, im) data, in natural order (as EEL2's fft + fft_permute)
+    // the complex FFT of n points on interleaved (re, im) data, results in natural order
     void fftForward(double* d, int n, std::vector<double>& tmp)
     {
         WDL_fft((WDL_FFT_COMPLEX*)d, n, 0);
@@ -953,7 +953,7 @@ void AlfredDsp::processSample(double& left, double& right)
 }
 
 // ============================================================================================ project state
-// The same float stream the JSFX wrote, so projects saved with older versions load unchanged:
+// The float stream every Alfred version has written, so older projects load unchanged:
 //   NL, print mode, [the learned print], room filter size, [room filters, Enhance tone], [steadiness of the print]
 void AlfredDsp::saveState(std::vector<float>& out)
 {

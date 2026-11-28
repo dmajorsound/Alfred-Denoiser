@@ -10,7 +10,8 @@
 //   voice gate      pitch detection with look-ahead (Voice mode)
 //   Enhance         a tone curve towards clean studio speech (Voice) or a fixed curve (SFX)
 //
-// Formerly the JSFX "Alfred.jsfx"; this is the same arithmetic in the same order, so renders are bit-identical.
+// The arithmetic is fixed: tests/dsp_regress checks every build against stored checksums, so renders stay bit-identical
+// across versions.
 #pragma once
 #include <atomic>
 #include <cstdint>
@@ -51,7 +52,7 @@ public:
     // the linear gain of the Noise part (the neural front uses it for what it took away)
     double noiseGain() const { return gA; }
 
-    // project state (float values, as in REAPER's @serialize); read keeps what is missing in older projects
+    // project state as a list of floats; loading keeps what older projects do not contain
     void saveState(std::vector<float>& out);
     void loadState(const float* data, size_t n);
 

@@ -1,7 +1,7 @@
 // End-to-end test of the neural voice engine in front of the classic engine, without a host.
 // fronttest <onnxruntime library> <deepfilternet3_48k.bin | model.onnx> <in.f32 mono> <out.f32> [name=value ...]
 // (a .bin file runs DeepFilterNet3, the plug-in's engine; an .onnx file DPDFNet through ONNX Runtime)
-//   names: sliderN (parameter N, numbered as the host knows them), e.g. slider2=-21 slider19=2
+//   names: pN=value (parameter N, numbered as the host knows them), e.g. p2=-21 p19=2
 #include "../src/dsp/AlfredDsp.h"
 #include "../src/neural/VoiceFront.h"
 #include "../src/neural/Enhance.h"
@@ -19,7 +19,7 @@ template <class Engine> int run(Engine& nv, int argc, char** argv)
     for (int i = 5; i < argc; ++i)
     {
         int k = 0; double v = 0;
-        if (std::sscanf(argv[i], "slider%d=%lf", &k, &v) == 2 && k >= 1 && k <= 25) s[k] = v;
+        if (std::sscanf(argv[i], "p%d=%lf", &k, &v) == 2 && k >= 1 && k <= 25) s[k] = v;
     }
     auto params = [&](bool power)
     {
