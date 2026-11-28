@@ -17,7 +17,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 PLEX = sys.argv[1]
-WORD = os.path.join(ROOT, "resources", "fonts", "LiberationSans-Bold.ttf")   # the plug-in's own type
+WORD = os.path.join(ROOT, "resources", "fonts", "Mulish-SemiBold.ttf")   # the plug-in's own type
 
 NAME = "Alfred"
 SUBTITLE = "A simple Denoiser at your Service"

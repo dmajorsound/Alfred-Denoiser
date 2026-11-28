@@ -16,22 +16,26 @@ on:
         default: ""
 
 env:
-  VERSION: "0.50 beta"        # shown in the installers
-  FILEVER: "0.50_beta"        # used in the file names
-  PKGVER: "0.50.0"
-  DMGVER: "0.50-beta"
+  VERSION: "0.51 beta"        # shown in the installers
+  FILEVER: "0.51_beta"        # used in the file names
+  PKGVER: "0.51.0"
+  DMGVER: "0.51-beta"
   ORTVER: "1.22.0"            # ONNX Runtime (taken from its official Python package) that runs the neural voice engine            # numeric version for the macOS package receipts
 
 jobs:
-  check-translation:
-    name: Generated code matches the JSFX
-    runs-on: ubuntu-latest
+  engine-check:
+    name: Sound engine unchanged
+    # renders a fixed test signal with several settings and compares checksums with tests/dsp_regress.txt:
+    # any change in the arithmetic of the sound engine shows up here (an intended change updates that file)
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - name: Translate jsfx/Alfred.jsfx again and compare
+      - name: Build and compare
         run: |
-          python3 tools/eel2cpp.py jsfx/Alfred.jsfx src/gen AlfredCore
-          git diff --exit-code src/gen
+          gcc -O2 -ffp-contract=off -DWDL_FFT_REALSIZE=8 -c src/core/fft.c -o fft.o
+          g++ -std=c++17 -O2 -ffp-contract=off -DWDL_FFT_REALSIZE=8 tests/dsp_regress.cpp src/dsp/AlfredDsp.cpp fft.o -o dsp_regress
+          ./dsp_regress | tee got.txt
+          diff tests/dsp_regress.txt got.txt
 
   macos:
     name: macOS (Apple Silicon + Intel)
@@ -223,7 +227,7 @@ jobs:
   # "Run workflow" with a tag (e.g. v0.27-beta) publishes the installers as a GitHub release
   release:
     if: github.event_name == 'workflow_dispatch' && inputs.release != ''
-    needs: [ check-translation, macos, windows ]
+    needs: [ engine-check, macos, windows ]
     runs-on: ubuntu-latest
     permissions:
       contents: write

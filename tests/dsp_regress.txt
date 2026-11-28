@@ -1,0 +1,8 @@
+defaults 0b720fc838980562
+noise-20_reverb-10 8e1ebd6af81dc4bd
+voice_enhance80 914e4ec674f0baf5
+sfx_enhance100 c7f6439fc67c6e20
+thresholds 8bca936474a3717b
+solo_delta 8d5bd6c1efe8870a
+preserve0_100 2e61748eb9c6ef29
+learned_print 7436a54391aeeb18

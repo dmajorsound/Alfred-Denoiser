@@ -1,0 +1,938 @@
+#include "AlfredView.h"
+#include "../dsp/AlfredDsp.h"
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdarg>
+#include <cstdio>
+#include <cstdlib>
+
+namespace
+{
+    constexpr double PI = 3.141592653589793;
+    const double TINY = std::pow(10.0, -20.0);
+
+    double now()
+    {
+        using namespace std::chrono;
+        return duration<double>(steady_clock::now().time_since_epoch()).count();
+    }
+    int iround(double v) { return (int)std::floor(v + 0.5); }
+
+    std::string fmt(const char* f, ...)
+    {
+        char b[256];
+        va_list ap; va_start(ap, f); std::vsnprintf(b, sizeof b, f, ap); va_end(ap);
+        return b;
+    }
+
+    // the dmajorsound mark as two small bitmaps (1x and 2x), 16 levels of coverage per pixel (0-f)
+    const char* kLogo1[] = {
+        "0000007ffffeefffffdfd810", "0000008ffff84ffffc1fffe3", "0000008ffff84ffffb0ffffc", "0000008ffff84ffffb0fffff",
+        "0000008ffff84ffffb0fffff", "0000008ffff84ffffb0fffff", "0000008ffff84ffffb0fffff", "0000008ffff8199996089998",
+        "0015818ffff8000000000000", "05eff48ffff8000000000000", "4ffff48ffff8000000000000", "affff48ffff8000000000000",
+        "bffff48ffff8000000000000", "9ffff48ffff8000000000000", "1cfff48ffff8000000000000", "017cfeeffff7000000000000" };
+    const char* kLogo2[] = {
+        "0000000000000bfffffffffffffffffffffffffec8400000", "0000000000001ffffffffffdbfffffffffffbdfffffd6000",
+        "0000000000001ffffffffff209fffffffff902fffffffb10", "0000000000001ffffffffff108fffffffff800ffffffffb0",
+        "0000000000001ffffffffff108fffffffff800fffffffff6", "0000000000001ffffffffff108fffffffff800fffffffffc",
+        "0000000000001ffffffffff108fffffffff800ffffffffff", "0000000000001ffffffffff108fffffffff800ffffffffff",
+        "0000000000001ffffffffff108fffffffff800ffffffffff", "0000000000001ffffffffff108fffffffff800ffffffffff",
+        "0000000000001ffffffffff108fffffffff800ffffffffff", "0000000000001ffffffffff108fffffffff800ffffffffff",
+        "0000000000001ffffffffff108fffffffff800ffffffffff", "0000000000001ffffffffff108fffffffff800ffffffffff",
+        "0000000000001ffffffffff106fffffffff700cffffffffd", "0000000000001ffffffffff1002333333330001333333331",
+        "0000000001001ffffffffff1000000000000000000000000", "0000038cff501ffffffffff1000000000000000000000000",
+        "0002bfffff801ffffffffff1000000000000000000000000", "005effffff801ffffffffff1000000000000000000000000",
+        "04ffffffff801ffffffffff1000000000000000000000000", "0dffffffff801ffffffffff1000000000000000000000000",
+        "4fffffffff801ffffffffff1000000000000000000000000", "7fffffffff801ffffffffff1000000000000000000000000",
+        "8fffffffff801ffffffffff1000000000000000000000000", "7fffffffff801ffffffffff1000000000000000000000000",
+        "5fffffffff801ffffffffff1000000000000000000000000", "1effffffff801ffffffffff1000000000000000000000000",
+        "05ffffffff801ffffffffff1000000000000000000000000", "005effffff901ffffffffff1000000000000000000000000",
+        "0002affffffbdffffffffff1000000000000000000000000", "0000027bdfffffffffffffc0000000000000000000000000" };
+    constexpr int kLogoW1 = 24, kLogoH1 = 16, kLogoW2 = 48, kLogoH2 = 32;
+
+    void decode(const char* const* rows, int h, std::vector<unsigned char>& out)
+    {
+        out.clear();
+        for (int r = 0; r < h; ++r)
+            for (const char* p = rows[r]; *p; ++p) out.push_back((unsigned char)(*p <= '9' ? *p - '0' : *p - 'a' + 10));
+    }
+}
+
+AlfredView::AlfredView()
+{
+    decode(kLogo1, kLogoH1, logo1);
+    decode(kLogo2, kLogoH2, logo2);
+}
+
+// ============================================================================================ helpers
+void AlfredView::text(Canvas& c, const std::string& s, double cx, double y)
+{
+    double w = 0, h = 0;
+    c.measure(s, w, h);
+    c.x = std::floor(cx - w / 2); c.y = std::floor(y);
+    c.text(s);
+}
+
+void AlfredView::arcs(Canvas& c, double cx, double cy, double r, double a0, double a1, double th)
+{
+    const int n = std::max(1, (int)std::floor(th * 2));
+    for (int k = 0; k < n; ++k) c.arc(cx, cy, r - k * 0.5, a0, a1);
+}
+
+void AlfredView::rrect(Canvas& c, double x, double y, double w, double h, double r, bool fill)
+{
+    x = std::floor(x); y = std::floor(y); w = std::floor(w); h = std::floor(h);
+    r = std::floor(std::min(r, std::min(w, h) / 2));
+    if (fill)
+    {
+        c.rect(x + r, y, w - 2 * r, h); c.rect(x, y + r, w, h - 2 * r);
+        c.circle(x + r, y + r, r, true); c.circle(x + w - r - 1, y + r, r, true);
+        c.circle(x + r, y + h - r - 1, r, true); c.circle(x + w - r - 1, y + h - r - 1, r, true);
+    }
+    else c.roundrect(x, y, w - 1, h - 1, r);
+}
+
+int AlfredView::paramOf(int id)
+{
+    if (id >= 1 && id <= 3) return id;
+    if (id == 40) return pNoiseThr;
+    if (id == 41) return pTonalThr;
+    if (id >= 50 && id <= 54) return pBand1 + (id - 50);
+    if (id == 60) return pEnhance;
+    return pPreserve;
+}
+
+void AlfredView::set(Host& h, int id, double v)
+{
+    v = std::max(minOf(id), std::min(maxOf(id), v));
+    h.setParam(paramOf(id), v);
+    h.touch(maskOf(id), false);
+}
+
+// fader position 0..1. The three parts: 0 dB in the middle, -inf (shown for -60) at the bottom, +24 dB at the top.
+double AlfredView::posOf(Host& h, int id) const
+{
+    const double v = get(h, id);
+    return id >= 60 ? v / 100 : id >= 40 ? (v + 12) / 24 : v >= 0 ? 0.5 + v / 48 : 0.5 - 0.5 * std::sqrt(std::min(1.0, -v / 60));
+}
+
+double AlfredView::valueAt(int id, double t)
+{
+    t = std::max(0.0, std::min(1.0, t));
+    if (id >= 60) return t * 100;
+    if (id >= 40) return t * 24 - 12;
+    if (t >= 0.5) return (t - 0.5) * 48;
+    const double u = (0.5 - t) * 2;
+    return -60 * u * u;
+}
+
+std::string AlfredView::valueText(Host& h, int id) const
+{
+    const double v = get(h, id);
+    if (id >= 60) return fmt("%d %%", (int)std::floor(v + 0.5));
+    if (id < 40 && v <= -59.95) return "-inf dB";
+    if (std::fabs(v) < 0.05) return "0.0 dB";
+    return fmt("%s%.1f dB", v > 0 ? "+" : "", v);
+}
+
+// a vertical fader: gray track and handle, the travel from its rest position in color col
+void AlfredView::fader(Canvas& c, Host& h, int id, double cx, double y, double hgt, int col, double al, bool wide)
+{
+    const double t = posOf(h, id), t0 = id >= 60 ? 0 : 0.5;
+    const double tw = std::max(2.0, std::floor((wide ? 4 : 3) * usc)), hw = std::floor((wide ? 30 : 20) * usc), hh = std::floor((wide ? 12 : 9) * usc);
+    const double hy = y + hgt * (1 - t), zy = y + hgt * (1 - t0);
+    c.color(cHAIR); rrect(c, cx - tw / 2, y, tw, hgt, tw / 2, true);
+    c.color(col, al); c.rect(std::floor(cx - tw / 2), std::floor(std::min(hy, zy)), tw, std::max(1.0, std::floor(std::fabs(hy - zy))));
+    c.color(cDIM); c.rect(std::floor(cx - hw / 2 - 3 * usc), std::floor(zy), std::floor(3 * usc), 1); c.rect(std::floor(cx + hw / 2), std::floor(zy), std::floor(3 * usc), 1);
+    c.color(cCTL, al < 1 ? 0.5 : 1); rrect(c, cx - hw / 2, hy - hh / 2, hw, hh, 3 * usc, true);
+    c.color(cBG); c.rect(std::floor(cx - hw / 2 + 4 * usc), std::floor(hy), std::floor(hw - 8 * usc), 1);
+}
+
+void AlfredView::pill(Canvas& c, double x, double y, double w, double h, bool on, const std::string& s)
+{
+    if (on) { c.color(cACT); rrect(c, x, y, w, h, h / 2, true); c.color(cACTO); rrect(c, x, y, w, h, h / 2, false); c.color(cACTX); }
+    else { c.color(cBORD); rrect(c, x, y, w, h, h / 2, false); c.color(cMUTED); }
+    text(c, s, x + w / 2, y + h / 2 - 6 * usc);
+}
+
+// a tab that stands on the header line: the open one carries a frame and runs into the page below it
+void AlfredView::tab(Canvas& c, double x, double w, bool on, bool hot, const std::string& s)
+{
+    const double bot = std::floor(46 * usc), r = std::floor(6 * usc), b = std::max(1.0, std::floor(1.4 * usc));
+    if (on)
+    {
+        const double ty = std::floor(15 * usc);
+        c.color(cACTO); rrect(c, x, ty, w, bot - ty + r + 2, r, true);
+        c.color(cBG); rrect(c, x + b, ty + b, w - 2 * b, bot - ty + r + 2, r - b, true);
+        c.color(cTEXT);
+    }
+    else
+    {
+        const double ty = std::floor(19 * usc);
+        c.color(hot ? cHAIR : cSURF); rrect(c, x, ty, w, bot - ty + r + 2, r, true);
+        c.color(hot ? cTEXT : cMUTED);
+    }
+    text(c, s, x + w / 2, (on ? 24 : 26) * usc);
+}
+
+// a small rounded button
+void AlfredView::button(Canvas& c, double x, double y, double w, double h, bool on, bool hot, const std::string& s)
+{
+    const double r = std::max(3.0, std::floor(6 * usc));
+    if (on) { c.color(cACT); rrect(c, x, y, w, h, r, true); c.color(cACTO); rrect(c, x, y, w, h, r, false); c.color(cACTX); }
+    else { c.color(hot ? cTEXT : cBORD); rrect(c, x, y, w, h, r, false); c.color(hot ? cTEXT : cMUTED); }
+    text(c, s, x + w / 2, y + h / 2 - 5.5 * usc);
+}
+
+// the dmajorsound mark, right edge at rx, centered on cy, in the current color
+void AlfredView::logo(Canvas& c, double rx, double cy)
+{
+    const bool big = usc >= 1.5;
+    const int w = big ? kLogoW2 : kLogoW1, h = big ? kLogoH2 : kLogoH1;
+    const auto& m = big ? logo2 : logo1;
+    const double x0 = std::floor(rx - w), y0 = std::floor(cy - h / 2.0);
+    for (int r = 0; r < h; ++r)
+        for (int col = 0; col < w; ++col)
+        {
+            const int v = m[(size_t)(r * w + col)];
+            if (v > 0) { c.setAlpha(v / 15.0); c.rect(x0 + col, y0 + r, 1, 1); }
+        }
+}
+
+// a brush (for the Noise part: Alfred sweeps the noise away). Drawn on a tilted axis: a points up-right along the
+// handle, b across it; s is the size of one unit
+void AlfredView::brushQuad(Canvas& c, double cx, double cy, double s, double a0, double b0, double a1, double b1)
+{
+    const double k = 0.7071 * s;
+    const double x0 = cx + (a0 + b0) * k, y0 = cy + (b0 - a0) * k, x1 = cx + (a1 + b0) * k, y1 = cy + (b0 - a1) * k;
+    const double x2 = cx + (a1 + b1) * k, y2 = cy + (b1 - a1) * k, x3 = cx + (a0 + b1) * k, y3 = cy + (b1 - a0) * k;
+    c.triangle(x0, y0, x1, y1, x2, y2); c.triangle(x0, y0, x2, y2, x3, y3);
+}
+
+void AlfredView::brush(Canvas& c, double cx, double cy, double s, int bg)
+{
+    const double k = 0.7071 * s;
+    brushQuad(c, cx, cy, s, 2, -0.9, 7.2, 0.9);                    // handle
+    c.circle(cx + 7.2 * k, cy - 7.2 * k, 0.9 * s, true);            // its rounded end
+    brushQuad(c, cx, cy, s, -0.4, -1.7, 1.4, 1.7);                  // ferrule
+    // bristles: widening a little toward the tip, split into strands
+    c.triangle(cx + (-0.8 - 2) * k, cy + (-2 + 0.8) * k, cx + (-0.8 + 2) * k, cy + (2 + 0.8) * k, cx + (-6.4 + 2.5) * k, cy + (2.5 + 6.4) * k);
+    c.triangle(cx + (-0.8 - 2) * k, cy + (-2 + 0.8) * k, cx + (-6.4 + 2.5) * k, cy + (2.5 + 6.4) * k, cx + (-6.4 - 2.5) * k, cy + (-2.5 + 6.4) * k);
+    c.color(bg);
+    for (int j = -1; j <= 1; j += 2)
+        c.line(cx + (-2.2 + j * 0.9) * k, cy + (j * 0.9 + 2.2) * k, cx + (-6.6 + j * 1.15) * k, cy + (j * 1.15 + 6.6) * k);
+}
+
+// a small ear: outer rim, lobe and inner fold
+void AlfredView::ear(Canvas& c, double cx, double cy, double r, double th)
+{
+    arcs(c, cx + r * 0.05, cy - r * 0.18, r * 0.62, -1.75, 2.15, th);
+    arcs(c, cx + r * 0.02, cy + r * 0.42, r * 0.30, 1.55, 4.1, th);
+    arcs(c, cx + r * 0.08, cy - r * 0.14, r * 0.30, -1.2, 2.5, th);
+}
+
+// the value of a spectrum between bins b0 and b1: interpolated below one bin, the highest bin above
+double AlfredView::binValue(const double* arr, double b0, double b1, int nb) const
+{
+    int k = (int)std::floor(b0);
+    if (b1 - b0 < 1)
+    {
+        const double fr = b0 - k;
+        return arr[std::min(k, nb - 1)] * (1 - fr) + arr[std::min(k + 1, nb - 1)] * fr;
+    }
+    const int k1 = std::min((int)std::floor(b1), nb - 1);
+    double m = 0;
+    for (int n = std::max(1, k1 - k + 1); n > 0; --n, ++k) m = std::max(m, arr[std::min(k, nb - 1)]);
+    return m;
+}
+
+double AlfredView::specY(double p) const
+{
+    const double d = 10 * std::log10(p * unorm + TINY);
+    return sy + std::max(0.0, std::min(1.0, (-20 - d) / 80)) * sh;
+}
+
+void AlfredView::curve(Canvas& c, const double* arr, int col, bool fill, double scale, int nb)
+{
+    const double st = std::max(1.0, std::floor(usc + 0.5));
+    const int n = (int)std::floor(sw / st);
+    const double bot = sy + sh;
+    double b0 = fb0, lx = 0, ly = 0;
+    for (int i = 0; i < n; ++i)
+    {
+        const double x = sx + i * st;
+        const double b1 = fb0 * std::exp(flog * (i + 1) / n);
+        const double y = specY(binValue(arr, b0, b1, nb) * scale);
+        if (fill) { c.color(col, 0.16); c.rect(x, y, st, std::max(0.0, bot - y)); }
+        if (i > 0) { c.color(col, 1); c.line(lx, ly, x, y); }
+        lx = x; ly = y; b0 = b1;
+    }
+}
+
+// ============================================================================================ the frame
+void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, const Info& info)
+{
+    const AlfredDsp& dsp = host.dsp();
+    auto P = [&](int i) { return host.param(i); };
+    auto setP = [&](int i, double v) { host.setParam(i, v); };
+    auto touch = [&](int i) { host.touch((uint64_t)1 << (i - 1), false); host.touch((uint64_t)1 << (i - 1), true); };
+    const double tNow = now();
+    mx = input.mouseX; my = input.mouseY;
+    const int cap = input.cap;
+
+    // ---- theme: controls stay gray, only signals carry color
+    const bool dark = P(pTheme) < 0.5;
+    if (dark)
+    {
+        cBG = 0x1C1D1F; cSURF = 0x2A2C2F; cBORD = 0x4E5257; cTEXT = 0xECECEC; cMUTED = 0xA3A7AC; cLINE = 0x33363A; cHAIR = 0x44484D;
+        cDIM = 0x767B81; cSTAGE = 0x161719; cACT = 0x8CC8F2; cACTX = 0x0F2638; cACTO = 0x8CC8F2; cCTL = 0xE4E5E9;
+        cSIG = 0x8CC8F2; cAMB = 0xF0767A; cREV = 0xB9AEE6; cIN = 0xA7B4C4;
+    }
+    else
+    {
+        cBG = 0xFFFFFF; cSURF = 0xF7F8F9; cBORD = 0xD3D7DC; cTEXT = 0x1E2124; cMUTED = 0x4F555B; cLINE = 0xEDEFF1; cHAIR = 0xDDE1E5;
+        cDIM = 0x8C9298; cSTAGE = 0xFFFFFF; cACT = 0x8CC8F2; cACTX = 0x0F2638; cACTO = 0x3F8FCC; cCTL = 0x4F555B;
+        cSIG = 0x3F8FCC; cAMB = 0xD24A50; cREV = 0x8578B8; cIN = 0x6A7580;
+    }
+
+    const bool adv = P(pView) >= 0.5;
+    // the spectrum is folded away by default: a slim bar stands in its place, and the window holds only the controls
+    const bool fold = P(pSpectrum) < 0.5;
+    const double fix = (adv ? 491 : 327) + (fold ? 14 : 22);
+    usc = std::max(0.5, std::min(gw / 664.0, gh / (fix + (fold ? 0 : 110))));
+    const double shb = fold ? 0 : std::max(110.0, gh / usc - fix);
+    wantH = fix + (fold ? 0 : 240);
+    wantK = 1 + (fold ? 1 : 0) + 2 * (adv ? 1 : 0);
+    ox = std::floor((gw - 664 * usc) / 2 - 8 * usc);
+    const bool lb = (cap & 1) != 0, rb = (cap & 2) != 0;
+    bool press = lb && !lbPrev;
+    const bool release = !lb && lbPrev;
+    const bool rpress = rb && !rbPrev;
+    rbPrev = rb;
+    hover = 0;
+    const bool on = P(pPower) >= 0.5;
+
+    c.color(cBG); c.rect(0, 0, gw, gh);
+    // Mulish for all text (semibold for headings), Red Hat Mono for numbers
+    c.defineFont(1, false, std::floor(21 * usc), true);
+    c.defineFont(2, false, std::floor(12.5 * usc), false);
+    c.defineFont(3, false, std::floor(11 * usc), false);
+    c.defineFont(4, false, std::floor(14 * usc), true);
+    c.defineFont(5, false, std::floor(15 * usc), true);
+    c.defineFont(6, false, std::floor(11.5 * usc), true);
+    c.defineFont(7, false, std::floor(11 * usc), true);
+    c.defineFont(8, false, std::floor(10 * usc), false);
+    c.defineFont(9, false, std::floor(10.5 * usc), false);
+    c.defineFont(10, true, std::floor(15 * usc), false);
+    c.defineFont(11, true, std::floor(10 * usc), false);
+
+    // ---- header
+    // the Alfred mark top left: the bow tie, drawn as shapes so it stays sharp at any size, with the blue dot in the knot
+    {
+        const double cx = ox + 29 * usc, cy = 23 * usc, bw = 28 * usc, bh = 15 * usc, bk = bh * 0.18;
+        c.color(cTEXT);
+        // each wing is one triangle from the knot outwards (one shape, so no seam), the knot covers the middle
+        c.triangle(cx, cy, cx - bw / 2, cy - bh / 2, cx - bw / 2, cy + bh / 2);
+        c.triangle(cx, cy, cx + bw / 2, cy - bh / 2, cx + bw / 2, cy + bh / 2);
+        rrect(c, cx - bk * 1.05, cy - bk * 1.05, bk * 2.1, bk * 2.1, bk * 0.35, true);
+        c.color(0x4C93DC); c.circle(cx, cy, bk * 0.62, true);
+    }
+    // help: a "?" in a circle, left of the power button. A click opens the help panel with the manual link.
+    {
+        const double qx = std::floor(ox + 484 * usc), qy = std::floor(14 * usc) + std::floor(18 * usc) / 2, qr = 9 * usc;
+        if (inCircle(qx, qy, qr + 3 * usc)) hover = 36;
+        if (help || hover == 36) { c.color(cACT); c.circle(qx, qy, qr, true); }
+        c.color(help || hover == 36 ? cACTO : cDIM);
+        c.circle(qx, qy, qr, false);
+        // on the light-blue circle the "?" is dark, so it stays readable
+        if (help || hover == 36) c.color(cACTX);
+        c.font(6); text(c, "?", qx, qy - 5.6 * usc);
+    }
+    // the power button (linked to the host's bypass) sits at the right, before Voice / SFX
+    const double upy = std::floor(14 * usc) + std::floor(18 * usc) / 2;
+    {
+        const double px = std::floor(ox + 507 * usc), pr = 9 * usc;
+        if (inCircle(px, upy, pr + 3 * usc)) hover = 20;
+        if (on) { c.color(cACT); c.circle(px, upy, pr, true); }
+        c.color(on ? cACT : cDIM);
+        c.circle(px, upy, pr, false);
+        c.color(on ? cACTX : cDIM);
+        arcs(c, px, upy, 4 * usc, 0.75, 5.53, 1.3 * usc);
+        c.rect(std::floor(px - 0.65 * usc), std::floor(upy - 5.8 * usc), std::max(1.0, std::floor(1.4 * usc)), std::floor(5 * usc));
+    }
+    c.font(1);
+    c.color(cTEXT); c.x = ox + 50 * usc; c.y = 8 * usc; c.text("Alfred");
+    c.setAlpha(1);
+    c.font(8);
+    c.color(cMUTED); c.x = ox + 51 * usc; c.y = 30 * usc; c.text("A simple Denoiser at your Service");
+    const double uph = std::floor(18 * usc), upy2 = std::floor(14 * usc);
+    // theme: shows the mode it is in. Dark = a crescent moon, light = a sun, both drawn in outlines.
+    {
+        const double tx = std::floor(ox + 652 * usc), ty = std::floor(23 * usc), tr = 9 * usc;
+        c.color(cTEXT);
+        if (dark)
+        {
+            arcs(c, tx - 1.2 * usc, ty + 0.9 * usc, 7 * usc, 2.166, 5.977, 1.3 * usc);
+            arcs(c, tx - 1.2 * usc + 3.69 * usc, ty + 0.9 * usc - 2.75 * usc, 7 * usc, 2.836, 5.307, 1.3 * usc);
+        }
+        else
+        {
+            arcs(c, tx, ty, 4.2 * usc, 0, 6.2832, 1.3 * usc);
+            for (int i = 0; i < 8; ++i)
+            {
+                const double a = i * 0.7854;
+                c.line(tx + std::sin(a) * 6.4 * usc, ty - std::cos(a) * 6.4 * usc, tx + std::sin(a) * 9 * usc, ty - std::cos(a) * 9 * usc);
+            }
+        }
+        if (inCircle(tx, ty, tr + 3 * usc)) hover = 27;
+    }
+    // mode, at the right: Voice (keeps the voice) or SFX (keeps any sound). The dot lights while a voice is detected.
+    const bool sfx = P(pMode) >= 0.5;
+    {
+        const double x1 = std::floor(ox + 524 * usc), w1 = std::floor(56 * usc), x2 = std::floor(ox + 584 * usc), w2 = std::floor(44 * usc);
+        if (in(x1, upy2, w1, uph)) hover = 28;
+        if (in(x2, upy2, w2, uph)) hover = 29;
+        c.font(7);
+        button(c, x1, upy2, w1, uph, !sfx, hover == 28, "    Voice");
+        button(c, x2, upy2, w2, uph, sfx, hover == 29, "SFX");
+        // on the light-blue button: dark while a voice is detected, a soft blue otherwise
+        c.color(!sfx ? ((on && dsp.voiceGate() > 0.5) ? cACTX : 0x5C8DB2) : cDIM);
+        c.circle(x1 + std::floor(10 * usc), upy2 + std::floor(uph / 2), std::max(2.0, 2.5 * usc), true);
+    }
+    // view: two tabs on the header line. Basic is what a new instance opens with.
+    {
+        c.font(6);
+        const double vx = std::floor(ox + 208 * usc), vw = std::floor(70 * usc), vx2 = std::floor(ox + 282 * usc), vw2 = std::floor(76 * usc);
+        const double ty2 = std::floor(15 * usc), th = std::floor(46 * usc) - ty2;
+        if (in(vx, ty2, vw, th)) hover = 23;
+        if (in(vx2, ty2, vw2, th)) hover = 24;
+        tab(c, vx, vw, !adv, hover == 23, "Basic");
+        tab(c, vx2, vw2, adv, hover == 24, "Expert");
+        // everything of the tabs below the header line is cut off, then the line, open under the tab that is showing
+        c.color(cBG); c.rect(vx - 2, std::floor(46 * usc), vx2 + vw2 - vx + 4, std::floor(10 * usc));
+        c.color(dark ? cHAIR : cBORD); c.rect(ox, std::floor(46 * usc), std::floor(680 * usc), 1);
+        c.color(cBG);
+        const double b = std::max(1.0, std::floor(1.4 * usc));
+        if (adv) c.rect(vx2 + b, std::floor(46 * usc), vw2 - 2 * b, 1);
+        else c.rect(vx + b, std::floor(46 * usc), vw - 2 * b, 1);
+    }
+
+    // ---- the bar that folds the spectrum away or opens it
+    sx = std::floor(ox + 16 * usc); sw = std::floor(648 * usc);
+    const double fby = std::floor(56 * usc), fbh = std::floor(18 * usc);
+    if (in(sx, fby, sw, fbh)) hover = 32;
+    // the neural voice engine (1 ready, 2 not available right now)
+    const double nbw = std::floor(62 * usc), nbh = std::floor(13 * usc), nbx = sx + sw - nbw - std::floor(4 * usc), nby = fby + std::floor((fbh - nbh) / 2);
+    if (info.neural > 0 && in(nbx, nby, nbw, nbh)) hover = 33;
+    // the Enhance model (1 = Restore installed, 2 = Sidon installed, 3 = both)
+    const double ebw = std::floor(118 * usc), ebx = nbx - ebw - std::floor(6 * usc);
+    if (info.enhInstalled > 0 && in(ebx, nby, ebw, nbh)) hover = 35;
+    // the update note is drawn with the footer, further down; its place is known from the frame before
+    if (info.update && upW > 0 && in(upX, upY, upW, upH)) hover = 34;
+    // right-click on it: the menu (download only, the download folder, what's new)
+    if (hover == 34 && rpress && !help) host.updateMenu();
+    c.color(cSURF); rrect(c, sx, fby, sw, fbh, std::max(3.0, std::floor(8 * usc)), true);
+    c.color(hover == 32 ? cTEXT : cBORD); rrect(c, sx, fby, sw, fbh, std::max(3.0, std::floor(8 * usc)), false);
+    c.color(hover == 32 ? cTEXT : cMUTED);
+    {
+        const double fcx = sx + std::floor(13 * usc), fcc = fby + fbh * 0.5;
+        if (fold) c.triangle(fcx - 2.5 * usc, fcc - 4 * usc, fcx - 2.5 * usc, fcc + 4 * usc, fcx + 3 * usc, fcc);
+        else c.triangle(fcx - 4 * usc, fcc - 2.5 * usc, fcx + 4 * usc, fcc - 2.5 * usc, fcx, fcc + 3 * usc);
+        c.font(7);
+        double w = 0, t = 0; c.measure("Spectrum", w, t);
+        c.x = sx + std::floor(24 * usc); c.y = std::floor(fby + (fbh - t) / 2); c.text("Spectrum");
+    }
+    if (info.neural > 0)
+    {
+        const bool neuralOn = P(pEngine) >= 0.5 && info.neural == 1 && !sfx;
+        button(c, nbx, nby, nbw, nbh, neuralOn, hover == 33, "Neural");
+    }
+    const int em = info.enhOn ? iround(P(pEnhanceModel)) : 0;
+    const std::string enhName = em == 1 ? "Restore" : "Sidon";
+    std::string enhWait, enhHear;
+    if (info.enhInstalled > 0)
+    {
+        button(c, ebx, nby, ebw, nbh, em > 0, hover == 35, em == 1 ? "Enhance: Restore" : em == 2 ? "Enhance: Sidon" : "Enhance: Classic");
+        enhWait = info.enhPending > 0 ? fmt("Not real time: preparing %s, %d parts to go. Play the passage again to hear it.", enhName.c_str(), info.enhPending)
+                                      : fmt("Not real time: play a passage once to prepare %s, again to hear it. Renders include it.", enhName.c_str());
+        enhHear = enhName + " preview: you hear the restored voice.";
+    }
+
+    // ---- spectrum
+    sy = std::floor(78 * usc); sh = std::floor(shb * usc);
+    const bool ana = P(pAnalyzer) >= 0.5;
+    if (!fold)
+    {
+        const int NL = dsp.fftSize(), nb = dsp.bins();
+        const double srate = dsp.sampleRate();
+        c.color(cSTAGE); c.rect(sx, sy, sw, sh);
+        unorm = 8.0 / ((double)NL * NL);
+        const double fmin = 40, fmax = std::min(20000.0, srate * 0.5);
+        flog = std::log(fmax / fmin); fb0 = fmin * NL / srate;
+        // the range of the band under the mouse
+        if (adv && hoverPrev >= 50 && hoverPrev <= 54)
+        {
+            const double edges[6] = { fmin, 120, 500, 2000, 6000, fmax };
+            const double b0 = edges[hoverPrev - 50], b1 = edges[hoverPrev - 49];
+            const double x0 = std::floor(sx + sw * std::log(b0 / fmin) / flog), x1 = std::floor(sx + sw * std::log(std::min(b1, fmax) / fmin) / flog);
+            c.color(cACTO, 0.14); c.rect(x0, sy, x1 - x0, sh);
+        }
+        c.font(11);
+        for (int g = 1; g <= 3; ++g) { c.color(cLINE); c.rect(sx, std::floor(sy + sh * g / 4), sw, 1); }
+        const double freqs[8] = { 50, 100, 200, 500, 1000, 2000, 5000, 10000 };
+        const char* labels[8] = { "50", "100", "200", "500", "1k", "2k", "5k", "10k" };
+        for (int g = 0; g < 8; ++g)
+        {
+            const double gx = std::floor(sx + sw * std::log(freqs[g] / fmin) / flog);
+            if (gx >= sx + sw) continue;
+            c.color(cLINE, (g == 1 || g == 4 || g == 7) ? 1 : 0.5); c.rect(gx, sy, 1, sh);
+            c.color(cDIM); c.x = gx + 4 * usc; c.y = sy + 3 * usc; c.text(labels[g]);
+        }
+        // the analyzer curves are the most drawing work of a frame: switched off, only the grid stays
+        if (ana)
+        {
+            curve(c, dsp.specNoise(), cAMB, true, 1, nb);
+            curve(c, dsp.specReverb(), cREV, true, 1, nb);
+            curve(c, dsp.specSignal(), cSIG, true, 1, nb);
+            curve(c, dsp.specIn(), cIN, false, 1, nb);
+            if (adv && dsp.printMode() == 2) curve(c, dsp.noisePrint(), cTEXT, false, AlfredDsp::OSUB, nb);
+        }
+        else
+        {
+            c.font(2); c.color(cDIM);
+            double w = 0, h = 0; c.measure("Analyzer off", w, h);
+            c.x = std::floor(sx + (sw - w) / 2); c.y = std::floor(sy + sh / 2 - h / 2); c.text("Analyzer off");
+        }
+        if (adv && P(pEnhance) > 0.5)
+        {
+            c.color(cSIG, 0.9);
+            const int n = (int)std::floor(sw / std::max(2.0, std::floor(3 * usc)));
+            const double* enhc = dsp.enhanceCurve();
+            const double amt = P(pEnhance) * 0.01, glev = dsp.enhanceLevel();
+            double px = 0, py = 0;
+            for (int i = 0; i <= n; ++i)
+            {
+                const int k = std::min(nb - 1, (int)std::floor(fb0 * std::exp(flog * i / n) + 0.5));
+                const double x2 = sx + sw * i / n;
+                const double y2 = sy + sh * 0.5 - std::max(-22.0, std::min(22.0, enhc[k] * amt + glev)) * sh / 48;
+                if (i > 0) c.line(px, py, x2, y2);
+                px = x2; py = y2;
+            }
+            // its name on a small backing, so the curve never runs through the letters
+            c.font(8);
+            double lw = 0, lh = 0; c.measure("Enhance", lw, lh);
+            const double lx = sx + sw - 52 * usc, ly = sy + sh * 0.5 - 13 * usc;
+            c.color(cSTAGE, 0.9); c.rect(std::floor(lx - 3 * usc), std::floor(ly - 1 * usc), std::ceil(lw + 6 * usc), std::ceil(lh + 2 * usc));
+            c.color(cSIG, 0.9); c.x = lx; c.y = ly; c.text("Enhance");
+        }
+        c.color(cLINE);
+        c.rect(sx, sy, sw, 1); c.rect(sx, sy + sh - 1, sw, 1); c.rect(sx, sy, 1, sh); c.rect(sx + sw - 1, sy, 1, sh);
+        if (in(sx, sy, sw, sh)) hover = 30;
+        // analyzer on/off: a small switch in the bottom right corner of the display
+        c.font(7);
+        const double aw = std::floor(72 * usc), ah = std::floor(16 * usc), ax = sx + sw - aw - std::floor(6 * usc), ay = sy + sh - ah - std::floor(6 * usc);
+        if (in(ax, ay, aw, ah)) hover = 31;
+        c.color(cSTAGE); rrect(c, ax, ay, aw, ah, std::max(2.0, std::floor(3 * usc)), true);
+        button(c, ax, ay, aw, ah, ana, hover == 31, "Analyzer");
+    }
+
+    // ---- Expert tab: noise print, thresholds, Enhance
+    const int pmode = dsp.printMode();
+    double yk = fold ? std::floor(82 * usc) : sy + sh + std::floor(12 * usc);
+    if (adv)
+    {
+        const double ay = yk, ah = std::floor(152 * usc);
+        c.color(cSURF); rrect(c, sx, ay, sw, ah, 6 * usc, true);
+        // the ear
+        const double ex = std::floor(ox + 44 * usc), ey = std::floor(ay + 44 * usc), er = 19 * usc;
+        const double pulse = 0.8 + 0.2 * std::sin(tNow * 6);
+        if (pmode == 1) { c.color(cACTO, pulse); c.circle(ex, ey, er, true); c.color(cBG); }
+        else if (pmode == 2) { c.color(cACT); c.circle(ex, ey, er, true); c.color(cACTO); c.circle(ex, ey, er, false); c.color(cACTX); }
+        else { c.color(cBORD); c.circle(ex, ey, er, false); c.color(cMUTED); }
+        ear(c, ex, ey, er * 0.74, 1.6 * usc);
+        if (inCircle(ex, ey, er + 3 * usc)) hover = 22;
+        c.font(6);
+        c.color(cTEXT); c.x = ox + 72 * usc; c.y = ay + 30 * usc; c.text("Noise print");
+        c.font(2);
+        c.color(cMUTED); c.x = ox + 72 * usc; c.y = ay + 45 * usc;
+        c.text(pmode == 1 ? "Listening ..." : pmode == 2 ? "Learned" : "None, adaptive");
+        c.font(6);
+        const double apx = std::floor(ox + 28 * usc), apy = std::floor(ay + 82 * usc), apw = std::floor(84 * usc);
+        pill(c, apx, apy, apw, uph, pmode == 0, "Adaptive");
+        if (in(apx, apy, apw, uph)) hover = 21;
+        c.font(3);
+        c.color(cDIM); c.x = ox + 28 * usc; c.y = ay + 116 * usc; c.text("Alt-click the ear to clear");
+        // noise and tonal threshold: a framed block of their own
+        const double tfx = std::floor(ox + 176 * usc), tfy = std::floor(ay + 6 * usc), tfw = std::floor(116 * usc), tfh = ah - std::floor(12 * usc);
+        c.color(cBG); rrect(c, tfx, tfy, tfw, tfh, 6 * usc, true);
+        c.color(cBORD); rrect(c, tfx, tfy, tfw, tfh, 6 * usc, false);
+        // group captions
+        c.font(7);
+        c.color(cMUTED);
+        text(c, "Threshold", ox + (208 + 26) * usc, ay + 11 * usc);
+        c.color(cDIM);
+        text(c, "Band thresholds (Hz)", ox + (214 + 52 * 4) * usc, ay + 10 * usc);
+        text(c, "Signal", ox + (214 + 52 * 7.5) * usc, ay + 10 * usc);
+        c.color(cLINE);
+        c.rect(std::floor(ox + (214 + 52 * 6.5) * usc), ay + std::floor(10 * usc), 1, ah - std::floor(20 * usc));
+        static const int ids[9] = { 40, 41, 50, 51, 52, 53, 54, 60, 61 };
+        static const char* names[9] = { "Noise", "Tonal", "20-120", "120-500", "500-2k", "2k-6k", "6k-20k", "Enhance", "Preserve" };
+        for (int i = 0; i < 9; ++i)
+        {
+            const int id = ids[i];
+            const double fx = std::floor(ox + (208 + 52 * i + (i >= 2 ? 6 : 0)) * usc), fy = std::floor(ay + 48 * usc), fh = std::floor(72 * usc);
+            const bool dim = !on;
+            c.font(7);
+            c.color(cMUTED, dim ? 0.5 : 1);
+            text(c, names[i], fx, ay + 26 * usc);
+            fader(c, host, id, fx, fy, fh, id >= 60 ? cSIG : cAMB, dim ? 0.4 : 1, false);
+            if (in(fx - 24 * usc, ay + 22 * usc, 48 * usc, 102 * usc)) { hover = id; hovSpanY = fy; hovSpanH = fh; }
+            c.font(11);
+            if (edit == id)
+            {
+                c.color(cACTO); rrect(c, fx - 23 * usc, ay + 127 * usc, 46 * usc, 16 * usc, 3 * usc, false);
+                c.color(cTEXT); text(c, editText + "|", fx, ay + 130 * usc);
+            }
+            else
+            {
+                c.color(cTEXT, dim ? 0.5 : 1); text(c, valueText(host, id), fx, ay + 130 * usc);
+            }
+            if (in(fx - 24 * usc, ay + 126 * usc, 48 * usc, 18 * usc)) hover = 100 + id;
+        }
+        yk = ay + ah + std::floor(12 * usc);
+    }
+
+    // ---- the three parts
+    const int solo = iround(P(pSolo)), delta = iround(P(pDelta));
+    for (int gi = 0; gi < 3; ++gi)
+    {
+        const double kx = std::floor(ox + (124 + 216 * gi) * usc);
+        const int kc = gi == 0 ? cSIG : gi == 1 ? cAMB : cREV;
+        const bool muted = P(gi == 0 ? pMuteSignal : gi == 1 ? pMuteNoise : pMuteReverb) >= 0.5;
+        const bool soloed = (solo & (1 << gi)) > 0;
+        const bool kdim = (solo > 0 && !soloed) || (delta > 0 && delta != gi + 1) || (muted && delta == 0) || !on;
+        const double ka = kdim ? 0.4 : 1;
+        c.font(4);
+        c.color(kc, ka);
+        const char* name = gi == 0 ? "Signal" : gi == 1 ? "Noise" : "Reverb";
+        text(c, name, kx, yk);
+        // the Noise part carries a brush in front of its name
+        if (gi == 1)
+        {
+            double w = 0, h = 0; c.measure("Noise", w, h);
+            c.color(kc, ka); brush(c, std::floor(kx - w / 2 - 12 * usc), yk + h * 0.5, 1.05 * usc, cBG);
+        }
+        // fader with scale on the left and level meter on the right
+        const double ky = std::floor(yk + 24 * usc), kh = std::floor(118 * usc);
+        c.font(11);
+        c.color(cDIM);
+        c.x = kx - 56 * usc; c.y = ky - 6 * usc; c.text("+24");
+        c.x = kx - 48 * usc; c.y = ky + kh / 2 - 6 * usc; c.text("0");
+        c.x = kx - 54 * usc; c.y = ky + kh - 6 * usc; c.text("-inf");
+        fader(c, host, gi + 1, kx - 10 * usc, ky, kh, kc, ka, true);
+        if (in(kx - 60 * usc, ky - 8 * usc, 104 * usc, kh + 16 * usc)) { hover = 1 + gi; hovSpanY = ky; hovSpanH = kh; }
+        const int NL = dsp.fftSize();
+        const double lv = (gi == 0 ? dsp.levelSignal() : gi == 1 ? dsp.levelNoise() : dsp.levelReverb()) * 8 / (3.0 * NL * NL);
+        const double ld = 10 * std::log10(lv + TINY), lf = std::max(0.0, std::min(1.0, (ld + 72) / 72));
+        meter[gi] = std::max(lf, meter[gi] - 0.02);
+        const double mw = std::max(3.0, std::floor(6 * usc)), mxx = std::floor(kx + 22 * usc);
+        c.color(cHAIR); c.rect(mxx, ky, mw, kh);
+        c.color(kc, on ? 1 : 0.4); c.rect(mxx, std::floor(ky + kh * (1 - meter[gi])), mw, std::ceil(kh * meter[gi]));
+        // value
+        c.font(10);
+        if (edit == gi + 1)
+        {
+            c.color(cACTO); rrect(c, kx - 44 * usc, yk + 146 * usc, 88 * usc, 22 * usc, 4 * usc, false);
+            c.color(cTEXT); text(c, editText + "|", kx, yk + 150 * usc);
+        }
+        else
+        {
+            const std::string v = delta == gi + 1 ? "Delta" : muted ? "Muted" : soloed ? "Solo" : valueText(host, gi + 1);
+            c.color(cTEXT, ka); text(c, v, kx, yk + 150 * usc);
+        }
+        if (in(kx - 44 * usc, yk + 146 * usc, 88 * usc, 22 * usc)) hover = 101 + gi;
+        // solo / mute / delta: a letter or a triangle on a soft rounded square
+        const double bs = std::floor(20 * usc), by = std::floor(yk + 172 * usc);
+        double bx = std::floor(kx - bs * 1.5 - 5 * usc);
+        if (soloed) { c.color(kc); rrect(c, bx, by, bs, bs, 7 * usc, true); c.color(dark ? cBG : 0xFFFFFF); }
+        else { c.color(cBORD); rrect(c, bx, by, bs, bs, 7 * usc, false); c.color(cMUTED); }
+        c.font(6); text(c, "S", bx + bs / 2, by + bs / 2 - 6 * usc);
+        if (in(bx, by, bs, bs)) hover = 4 + gi;
+        bx = std::floor(kx - bs * 0.5);
+        if (muted) { c.color(cCTL); rrect(c, bx, by, bs, bs, 7 * usc, true); c.color(cBG); }
+        else { c.color(cBORD); rrect(c, bx, by, bs, bs, 7 * usc, false); c.color(cMUTED); }
+        text(c, "M", bx + bs / 2, by + bs / 2 - 6 * usc);
+        if (in(bx, by, bs, bs)) hover = 7 + gi;
+        bx = std::floor(kx + bs * 0.5 + 5 * usc);
+        if (delta == gi + 1) { c.color(kc); rrect(c, bx, by, bs, bs, 7 * usc, true); c.color(dark ? cBG : 0xFFFFFF); }
+        else { c.color(cBORD); rrect(c, bx, by, bs, bs, 7 * usc, false); c.color(cMUTED); }
+        const double tx0 = bx + bs * 0.5, ty0 = by + bs * 0.28, tx1 = bx + bs * 0.25, tx2 = bx + bs * 0.75, ty1 = by + bs * 0.72;
+        c.line(tx0, ty0, tx1, ty1); c.line(tx1, ty1, tx2, ty1); c.line(tx2, ty1, tx0, ty0);
+        if (in(bx, by, bs, bs)) hover = 10 + gi;
+    }
+    const double yf = yk + 204 * usc;
+
+    // ---- reset: an arrow that turns back, at the right of the S / M / delta buttons
+    {
+        const double rx = std::floor(ox + 648 * usc), ry = std::floor(yk + 182 * usc), rr = 7 * usc;
+        if (inCircle(rx, ry, rr + 5 * usc)) hover = 26;
+        c.color(hover == 26 ? cTEXT : cMUTED);
+        arcs(c, rx, ry, rr, 1.35, 6.05, 1.4 * usc);
+        const double sn = std::sin(1.35), cs = std::cos(1.35);
+        const double px = rx + sn * (rr - 0.35 * usc), py = ry - cs * (rr - 0.35 * usc);
+        c.triangle(px - cs * 5 * usc, py - sn * 5 * usc, px + sn * 3.4 * usc, py - cs * 3.4 * usc, px - sn * 3.4 * usc, py + cs * 3.4 * usc);
+    }
+
+    // the help panel (drawn last, on top of everything): while it is open the rest of the window does not react
+    const double hpw = std::floor(440 * usc), hph = std::floor(206 * usc), hpx = std::floor(ox + 8 * usc + (664 * usc - hpw) / 2), hpy = std::floor(50 * usc);
+    const double hbw = std::floor(118 * usc), hbh = std::floor(22 * usc), hbx = std::floor(hpx + 20 * usc), hby = std::floor(hpy + hph - 20 * usc - hbh);
+    const double hcw = std::floor(70 * usc), hcx = std::floor(hpx + hpw - 20 * usc - hcw);
+    if (help)
+    {
+        hover = in(hbx, hby, hbw, hbh) ? 37 : in(hcx, hby, hcw, hbh) ? 38 : in(hpx, hpy, hpw, hph) ? 39 : 99;
+        while (!input.keys.empty()) { if (input.keys.front() == 27) help = false; input.keys.pop_front(); }
+        if (press)
+        {
+            if (hover == 37) { host.openManual(); help = false; }
+            else if (hover != 39) help = false;
+            press = false;
+        }
+    }
+
+    // ---- mouse
+    auto isFader = [](int h) { return (h >= 1 && h <= 3) || h == 40 || h == 41 || (h >= 50 && h <= 54) || h == 60 || h == 61; };
+    const bool overFader = isFader(hover);
+    auto commitEdit = [&]()
+    {
+        char* end = nullptr;
+        const double v = std::strtod(editText.c_str(), &end);
+        if (end != editText.c_str()) { set(host, edit, v); host.touch(maskOf(edit), true); }
+        edit = 0;
+    };
+    // typing a value: click the number, type, Enter to set, Esc to leave it
+    if (edit)
+    {
+        while (edit && !input.keys.empty())
+        {
+            const int ch = input.keys.front(); input.keys.pop_front();
+            if (ch == 13) commitEdit();
+            else if (ch == 27) edit = 0;
+            else if (ch == 8) { if (!editText.empty()) editText.pop_back(); }
+            else if ((ch >= '0' && ch <= '9') || ch == '-' || ch == '.' || ch == ',') { if (editText.size() < 7) editText.push_back(ch == ',' ? '.' : (char)ch); }
+        }
+        if (press && hover != 100 + edit) commitEdit();
+    }
+    input.keys.clear();
+    if (press)
+    {
+        if (overFader)
+        {
+            if ((cap & 4) || (hover == lastClicked && tNow - lastClickAt < 0.3))
+            {
+                set(host, hover, defaultOf(hover)); host.touch(maskOf(hover), true); drag = 0;
+            }
+            else { drag = hover; dragY = my; dragAcc = posOf(host, hover); dragH = hovSpanH; }
+            lastClicked = hover; lastClickAt = tNow;
+        }
+        else if (hover >= 4 && hover <= 6)
+        {
+            // click: this part alone (or off again). Shift-click: add it to, or take it out of, the parts already soloed
+            const int bit = 1 << (hover - 4);
+            setP(pSolo, (cap & 8) ? ((solo & bit) ? solo - bit : solo + bit) : (solo == bit ? 0 : bit));
+            touch(pSolo);
+        }
+        else if (hover >= 7 && hover <= 9)
+        {
+            const int p = hover == 7 ? pMuteSignal : hover == 8 ? pMuteNoise : pMuteReverb;
+            setP(p, P(p) >= 0.5 ? 0 : 1); touch(p);
+        }
+        else if (hover >= 10 && hover <= 12) { setP(pDelta, delta == hover - 9 ? 0 : hover - 9); touch(pDelta); }
+        else if (hover == 20) { setP(pPower, on ? 0 : 1); touch(pPower); }
+        else if (hover == 21) host.clearPrint();
+        else if (hover == 22) { if (cap & 16) host.clearPrint(); else host.learn(); }
+        else if (hover == 23) { setP(pView, 0); touch(pView); }
+        else if (hover == 24) { setP(pView, 1); touch(pView); }
+        else if (hover == 26)
+        {
+            static const int reset[] = { pSignal, pNoise, pReverb, pSolo, pMuteSignal, pMuteNoise, pMuteReverb, pNoiseThr, pTonalThr,
+                                         pBand1, pBand2, pBand3, pBand4, pBand5, pEnhance, pDelta };
+            uint64_t mask = 0;
+            for (int p : reset) { setP(p, 0); mask |= (uint64_t)1 << (p - 1); }
+            setP(pPreserve, 50); mask |= (uint64_t)1 << (pPreserve - 1);
+            host.touch(mask, false); host.touch(mask, true);
+        }
+        else if (hover == 27) { setP(pTheme, dark ? 1 : 0); touch(pTheme); }
+        else if (hover == 28) { setP(pMode, 0); touch(pMode); }
+        else if (hover == 29) { setP(pMode, 1); touch(pMode); }
+        else if (hover == 36) help = true;
+        else if (hover == 34) host.updateClick();
+        else if (hover == 35)
+        {
+            // Classic -> Restore -> Sidon -> Classic, skipping what is not installed. Choosing a network with Enhance
+            // at zero would do nothing, so Enhance goes to 100 % then, and back to zero when Classic returns.
+            int m = iround(P(pEnhanceModel));
+            m = m == 0 ? ((info.enhInstalled & 1) ? 1 : 2) : m == 1 ? ((info.enhInstalled & 2) ? 2 : 0) : 0;
+            uint64_t mask = (uint64_t)1 << (pEnhanceModel - 1);
+            if (m > 0 && P(pEnhance) < 0.5) { setP(pEnhance, 100); enhAuto = true; mask |= (uint64_t)1 << (pEnhance - 1); }
+            if (m == 0 && enhAuto) { setP(pEnhance, 0); enhAuto = false; mask |= (uint64_t)1 << (pEnhance - 1); }
+            setP(pEnhanceModel, m);
+            host.touch(mask, false); host.touch(mask, true);
+        }
+        else if (hover == 33) { setP(pEngine, P(pEngine) >= 0.5 ? 0 : 1); touch(pEngine); }
+        else if (hover == 32)
+        {
+            // open the spectrum display or fold it away. The analyzer stays as it is: off, unless switched on in the display
+            setP(pSpectrum, fold ? 1 : 0); touch(pSpectrum);
+        }
+        else if (hover == 31) { setP(pAnalyzer, ana ? 0 : 1); touch(pAnalyzer); }
+        else if (hover > 100) { edit = hover - 100; editText.clear(); }
+    }
+    if (lb && drag)
+    {
+        if (std::fabs(my - dragY) > 0)
+        {
+            dragAcc += (dragY - my) / std::max(1.0, dragH) * ((cap & 8) ? 0.2 : 1);
+            dragAcc = std::max(0.0, std::min(1.0, dragAcc));
+            dragY = my;
+            set(host, drag, std::floor(valueAt(drag, dragAcc) * 10 + 0.5) / 10);
+        }
+        hover = drag;
+    }
+    if (release && drag) { host.touch(maskOf(drag), true); drag = 0; }
+    if (std::fabs(input.wheel) > 0)
+    {
+        if (overFader)
+        {
+            set(host, hover, std::floor(valueAt(hover, posOf(host, hover) + (input.wheel > 0 ? 1 : -1) * ((cap & 8) ? 0.002 : 0.01)) * 10 + 0.5) / 10);
+            host.touch(maskOf(hover), true);
+        }
+        input.wheel = 0;
+    }
+    lbPrev = lb;
+    hoverPrev = hover;
+
+    // ---- footer (the same in every dmajorsound plug-in): what the control under the mouse does, a dividing line,
+    // below it the version on the left and dmajorsound.com in the right corner
+    c.color(dark ? cHAIR : cBORD); c.rect(ox, std::floor(yf + 20 * usc), std::floor(680 * usc), 1);
+    const double fcy = std::floor(yf + 32 * usc);
+    c.font(9);
+    {
+        const std::string ver = "V " + info.version + " - developed with AI assistance";
+        double w = 0, h = 0; c.measure(ver, w, h);
+        c.color(cMUTED); c.x = ox + 16 * usc; c.y = std::floor(fcy - h / 2); c.text(ver);
+    }
+    double dw = 0, dh = 0;
+    c.measure("dmajorsound.com", dw, dh);
+    // the dmajorsound mark sits in the bottom right corner, "dmajorsound.com" to its left, both on one center line
+    const double lmw = usc >= 1.5 ? kLogoW2 : kLogoW1;
+    const double dmx = std::floor(ox + 664 * usc - lmw - 6 * usc - dw);
+    // a newer Alfred has been released: left of "dmajorsound.com" a light red dot and the note in red
+    if (info.update)
+    {
+        const std::string note = info.updDl == 1 ? fmt("Downloading %d.%d ... %d%%", info.updA, info.updB, (int)std::floor(info.updProg * 100))
+                               : info.updDl == 2 ? fmt("%d.%d downloaded", info.updA, info.updB)
+                               : info.updDl == 3 ? std::string("Download failed")
+                               : fmt("%d.%d is out", info.updA, info.updB);
+        double nw = 0, nh = 0; c.measure(note, nw, nh);
+        const double dr = 3.5 * usc;
+        // right-aligned: the text ends 14 px before "dmajorsound.com"
+        const double tx = std::floor(dmx - 14 * usc - nw);
+        const double dx = tx - std::floor(4 * usc) - dr, dy = fcy;
+        c.color(0xF06E6E);
+        if (info.updDl == 1)
+        {
+            // a thin ring that fills from the top as the file comes in
+            c.circle(dx, dy, dr, false);
+            const double step = 2 * PI / 32;
+            double a = 0;
+            const int n = (int)std::floor(std::max(0.0, std::min(1.0, info.updProg)) * 32 + 0.5);
+            for (int i = 0; i < n; ++i, a += step)
+                c.triangle(dx, dy, dx + std::sin(a) * dr, dy - std::cos(a) * dr, dx + std::sin(a + step) * dr, dy - std::cos(a + step) * dr);
+        }
+        else if (info.updDl == 2 || info.updDl == 3) c.circle(dx, dy, dr, true);
+        else c.circle(dx, dy, dr, ((long long)std::floor(tNow / 0.7) % 2) == 0);
+        if (dark) c.colorRGB(1, 0x7A / 255.0, 0x6E / 255.0); else c.colorRGB(0xC8 / 255.0, 0x42 / 255.0, 0x3B / 255.0);
+        c.x = tx; c.y = std::floor(fcy - nh / 2); c.text(note);
+        upX = std::floor(dx - dr - 4 * usc); upY = std::floor(fcy - 9 * usc);
+        upW = std::floor(c.x + 4 * usc) - upX; upH = std::floor(18 * usc);
+    }
+    else upW = 0;
+    c.color(cMUTED);
+    c.x = dmx; c.y = std::floor(fcy - dh / 2); c.text("dmajorsound.com");
+    c.color(cMUTED); logo(c, std::floor(ox + 664 * usc), fcy);
+    c.setAlpha(1);
+    c.font(2);
+    c.color(cMUTED);
+    c.x = ox + 16 * usc; c.y = std::floor(yf);
+    const int h = hover;
+    const char* tip = nullptr;
+    std::string tipS;
+    if (h == 1) tip = "Signal: level of the sound you want to keep.";
+    else if (h == 2) tip = sfx ? "Noise: level of the steady background noise." : "Noise: level of everything that is not the voice.";
+    else if (h == 3) tip = "Reverb: level of the room tail behind the sound.";
+    else if (h >= 4 && h <= 6) tip = "Solo: hear this part alone. Shift-click adds another part, e.g. Noise + Reverb.";
+    else if (h >= 7 && h <= 9) tip = "Mute: silence this part.";
+    else if (h >= 10 && h <= 12) tip = "Delta: hear only what this fader takes away from its part.";
+    else if (h == 20) tip = "Power: bypass. The delay stays compensated.";
+    else if (h == 21) tip = "Adaptive: drop the noise print and follow the noise floor.";
+    else if (h == 22) tip = pmode == 1 ? "Listening. Click again to stop and keep the noise print." : "Learn: click, play only the noise, click again. Alt-click clears the print.";
+    else if (h == 23) tip = "Basic tab: three levels with solo and mute.";
+    else if (h == 24) tip = "Expert tab: noise print, thresholds, Enhance and Preserve Transients.";
+    else if (h == 26) tip = "Reset: all faders back to their defaults. The noise print stays.";
+    else if (h == 27) tip = dark ? "Dark mode. Click for light." : "Light mode. Click for dark.";
+    else if (h == 30) tip = ana ? "Gray: input. Colors: what you hear of each part." : "The analyzer is off. The faders and meters still work.";
+    else if (h == 34) { tipS = info.updTip; tip = tipS.c_str(); }
+    else if (h == 36) tip = "Help: what the controls do, and a link to the manual.";
+    else if (h == 37) tip = "Opens the manual on dmajorsound.com in your browser.";
+    else if (h == 38 || h == 39 || h == 99) tip = "Esc or a click outside closes the help.";
+    else if (h == 35) tip = info.enhLoading ? "Loading the Enhance model ..." : !info.enhOn ? "Enhance: classic. Click for Restore or Sidon (studio voice, not real time)."
+                          : P(pEnhanceModel) < 1.5 ? "Restore: studio voice. Not real time: play a passage twice to hear it. Renders include it."
+                                                   : "Sidon: voice built anew, slow. Not real time: play a passage twice to hear it. Renders include it.";
+    else if (h == 33) tip = info.neural == 2 ? "Neural voice engine: not available (needs 48 kHz and its installed files)."
+                          : sfx ? "Neural voice engine: works in Voice mode only."
+                          : P(pEngine) >= 0.5 ? "Neural voice engine (DeepFilterNet3) is on: more CPU, 40 ms more delay. Click for the classic engine."
+                                              : "Classic engine is on (real time, light on CPU). Click for the neural voice engine.";
+    else if (h == 32) tip = fold ? "Spectrum: click to open the display. The analyzer stays off until you switch it on there." : "Spectrum: click to fold the display away.";
+    else if (h == 31) tip = ana ? "Analyzer: click to switch the spectrum off and save CPU." : "Analyzer: off, it costs no CPU. Click to show the spectrum.";
+    else if (h == 40) tip = "Noise threshold: higher treats more as noise, lower keeps more.";
+    else if (h == 41) tip = "Tonal threshold: higher removes more hum and steady tones, lower protects tonal sounds.";
+    else if (h == 50) tip = "Band threshold 20 - 120 Hz: up cleans harder here, down keeps more.";
+    else if (h == 51) tip = "Band threshold 120 - 500 Hz: up cleans harder here, down keeps more.";
+    else if (h == 52) tip = "Band threshold 500 Hz - 2 kHz: up cleans harder here, down keeps more.";
+    else if (h == 53) tip = "Band threshold 2 - 6 kHz: up cleans harder here, down keeps more.";
+    else if (h == 54) tip = "Band threshold 6 - 20 kHz: up cleans harder here, down keeps more.";
+    else if (h == 61) tip = "Preserve Transients: keeps hits and clicks through the cleaning. Above 50 % also single bands.";
+    else if (h == 28) tip = "Voice: keeps the voice, treats everything else as noise. The dot lights on a voice.";
+    else if (h == 29) tip = "SFX: keeps any sound and removes only the steady noise.";
+    else if (h > 100) tip = "Click to type a value. Enter sets it, Esc leaves it.";
+    else if (h == 60) tip = "Enhance: moves the voice toward a close studio tone. Cuts rumble, boom and dullness.";
+    else if (!on) tip = "Bypassed.";
+    // Restore and Sidon are not real time: say so in red as long as the restored voice is not what plays
+    else if (info.enhOn && P(pEnhance) >= 0.5 && info.enhState != 1) { c.colorRGB(0.94, 0.27, 0.27); tipS = enhWait; tip = tipS.c_str(); }
+    else if (info.enhOn && P(pEnhance) >= 0.5) { tipS = enhHear; tip = tipS.c_str(); }
+    else if (pmode == 2) tip = "Using the learned noise print.";
+    else if (pmode == 1) tip = "Learning the noise print: click the ear again to stop.";
+    else tip = "Double-click resets a fader, Shift moves it in fine steps, click a number to type it.";
+    c.text(tip);
+
+    // ---- help panel
+    if (help)
+    {
+        c.color(0x000000, 0.35); c.rect(0, 0, gw, std::floor(fcy - 20 * usc));
+        c.color(cSURF); rrect(c, hpx, hpy, hpw, hph, 8 * usc, true);
+        c.color(cBORD); rrect(c, hpx, hpy, hpw, hph, 8 * usc, false);
+        c.font(5); c.color(cTEXT); c.x = hpx + 20 * usc; c.y = hpy + 16 * usc; c.text("Alfred Help");
+        c.font(2); c.color(cMUTED);
+        static const char* lines[5] = {
+            "Signal, Noise, Reverb: 0 dB keeps a part as it is, lower turns it down.",
+            "S solos a part (Shift adds more), M mutes it, the triangle plays what it removes.",
+            "Voice keeps the voice. SFX keeps any sound and removes only steady noise.",
+            "Expert: noise print (the ear), thresholds, Enhance, Preserve Transients.",
+            "Double-click resets a fader, Shift moves it finely, click a number to type." };
+        for (int l = 0; l < 5; ++l) { c.x = hpx + 20 * usc; c.y = hpy + 44 * usc + l * 20 * usc; c.text(lines[l]); }
+        c.font(7);
+        button(c, hbx, hby, hbw, hbh, true, hover == 37, "Read manual");
+        button(c, hcx, hby, hcw, hbh, false, hover == 38, "Close");
+    }
+}

@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Alfred VERSION 0.50.0 LANGUAGES C CXX)
+project(Alfred VERSION 0.51.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,15 +49,15 @@ juce_add_plugin(Alfred
 target_sources(Alfred PRIVATE
     src/plugin/PluginProcessor.cpp
     src/plugin/PluginEditor.cpp
-    src/plugin/JuceGfx.cpp
+    src/dsp/AlfredDsp.cpp
+    src/ui/AlfredView.cpp
+    src/ui/Canvas.cpp
     src/neural/NeuralVoice.cpp
     src/neural/DfnVoice.cpp
     src/neural/Enhance.cpp
-    src/core/JsfxRuntime.cpp
-    src/core/fft.c
-    src/gen/AlfredCore.cpp)
+    src/core/fft.c)
 
-target_include_directories(Alfred PRIVATE src/core src/gen src/plugin)
+target_include_directories(Alfred PRIVATE src/core src/plugin)
 
 target_compile_definitions(Alfred PUBLIC
     WDL_FFT_REALSIZE=8
@@ -66,22 +66,20 @@ target_compile_definitions(Alfred PUBLIC
     JUCE_VST3_CAN_REPLACE_VST2=0
     JUCE_DISPLAY_SPLASH_SCREEN=0)
 
-# The arithmetic must stay exactly as written (no fused multiply-add), so the plug-in sounds like the JSFX.
+# The sound engine's arithmetic must stay exactly as written (no fused multiply-add): the same render on every
+# machine and in every version, to the last bit.
 if(MSVC)
-    set_source_files_properties(src/core/JsfxRuntime.cpp src/core/fft.c src/gen/AlfredCore.cpp
-        PROPERTIES COMPILE_OPTIONS "/fp:precise;/bigobj")
+    set_source_files_properties(src/dsp/AlfredDsp.cpp src/core/fft.c PROPERTIES COMPILE_OPTIONS "/fp:precise")
 else()
-    set_source_files_properties(src/core/JsfxRuntime.cpp src/core/fft.c src/gen/AlfredCore.cpp
-        PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    set_source_files_properties(src/dsp/AlfredDsp.cpp src/core/fft.c PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
-# Arial-compatible font (Liberation Sans, SIL OFL 1.1) built into the plug-in, so the text looks and
-# measures the same on macOS and Windows, whatever fonts the system has
+# The interface's fonts, built into the plug-in so the text looks and measures the same on macOS and Windows:
+# Mulish (regular, semibold) and Red Hat Mono (medium), both SIL Open Font License 1.1
 juce_add_binary_data(AlfredFonts SOURCES
-    resources/fonts/LiberationSans-Regular.ttf
-    resources/fonts/LiberationSans-Bold.ttf
-    resources/fonts/LiberationSans-Italic.ttf
-    resources/fonts/LiberationSans-BoldItalic.ttf)
+    resources/fonts/Mulish-Regular.ttf
+    resources/fonts/Mulish-SemiBold.ttf
+    resources/fonts/RedHatMono-Medium.ttf)
 
 target_link_libraries(Alfred
     PRIVATE
@@ -102,8 +100,8 @@ endif()
 option(ALFRED_TESTS "Build the headless interface test" OFF)
 if(ALFRED_TESTS)
     juce_add_console_app(AlfredGfxTest PRODUCT_NAME "AlfredGfxTest")
-    target_sources(AlfredGfxTest PRIVATE tests/gfxtest.cpp src/plugin/JuceGfx.cpp src/core/JsfxRuntime.cpp src/core/fft.c src/gen/AlfredCore.cpp)
-    target_include_directories(AlfredGfxTest PRIVATE src/core src/gen src/plugin)
+    target_sources(AlfredGfxTest PRIVATE tests/gfxtest.cpp src/ui/AlfredView.cpp src/ui/Canvas.cpp src/dsp/AlfredDsp.cpp src/core/fft.c)
+    target_include_directories(AlfredGfxTest PRIVATE src/core)
     target_compile_definitions(AlfredGfxTest PRIVATE WDL_FFT_REALSIZE=8 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(AlfredGfxTest PRIVATE AlfredFonts juce::juce_graphics juce::juce_recommended_config_flags)
 endif()

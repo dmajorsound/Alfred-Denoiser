@@ -11,32 +11,53 @@ namespace
     }
     constexpr uint32_t kStateMagic = 0x41464c44; // 'AFLD'
     constexpr int kStateVersion = 1;
+
+    const AlfredParamInfo kParams[] = {
+        { 1, 0.0, -60.0, 24.0, 0.1, "Signal (dB)", nullptr },
+        { 2, 0.0, -60.0, 24.0, 0.1, "Noise (dB)", nullptr },
+        { 3, 0.0, -60.0, 24.0, 0.1, "Reverb (dB)", nullptr },
+        { 4, 1.0, 0.0, 1.0, 1.0, "Power", "Off|On" },
+        { 5, 0.0, 0.0, 7.0, 1.0, "Solo", "None|Signal|Noise|Signal+Noise|Reverb|Signal+Reverb|Noise+Reverb|All" },
+        { 6, 0.0, 0.0, 1.0, 1.0, "Mute Signal", "Off|On" },
+        { 7, 0.0, 0.0, 1.0, 1.0, "Mute Noise", "Off|On" },
+        { 8, 0.0, 0.0, 1.0, 1.0, "Mute Reverb", "Off|On" },
+        { 9, 0.0, 0.0, 1.0, 1.0, "View", "Basic|Expert" },
+        { 10, 0.0, -12.0, 12.0, 0.1, "Noise Threshold (dB)", nullptr },
+        { 11, 0.0, -12.0, 12.0, 0.1, "Tonal Threshold (dB)", nullptr },
+        { 12, 0.0, -12.0, 12.0, 0.1, "Threshold 20-120 Hz (dB)", nullptr },
+        { 13, 0.0, -12.0, 12.0, 0.1, "Threshold 120-500 Hz (dB)", nullptr },
+        { 14, 0.0, -12.0, 12.0, 0.1, "Threshold 500 Hz-2 kHz (dB)", nullptr },
+        { 15, 0.0, -12.0, 12.0, 0.1, "Threshold 2-6 kHz (dB)", nullptr },
+        { 16, 0.0, -12.0, 12.0, 0.1, "Threshold 6-20 kHz (dB)", nullptr },
+        { 17, 0.0, 0.0, 100.0, 0.1, "Enhance (%)", nullptr },
+        { 18, 0.0, 0.0, 1.0, 1.0, "Theme", "Dark|Light" },
+        { 19, 0.0, 0.0, 3.0, 1.0, "Delta", "None|Signal|Noise|Reverb" },
+        { 20, 0.0, 0.0, 1.0, 1.0, "Mode", "Voice|SFX" },
+        { 21, 50.0, 0.0, 100.0, 0.1, "Preserve Transients (%)", nullptr },
+        { 22, 0.0, 0.0, 1.0, 1.0, "Analyzer", "Off|On" },
+        { 23, 0.0, 0.0, 1.0, 1.0, "Spectrum", "Folded|Open" },
+        { 24, 0.0, 0.0, 1.0, 1.0, "Voice Engine", "Classic|Neural" },
+        { 25, 0.0, 0.0, 2.0, 1.0, "Enhance Model", "Classic|Restore|Sidon" },
+    };
 }
+
+const AlfredParamInfo* AlfredProcessor::paramInfo(int& count) { count = kNumParams; return kParams; }
 
 AlfredProcessor::AlfredProcessor()
     : AudioProcessor(BusesProperties()
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true))
 {
-    core.reserveMemory(32 * JsfxRuntime::kBlockItems);
-    sliders = AlfredCore::sliderInfo(numSliders);
-
-    for (int i = 0; i < numSliders; ++i)
+    for (const auto& s : kParams)
     {
-        const auto& s = sliders[i];
-        char nm[32]; std::snprintf(nm, sizeof nm, "slider%d", s.index);
-        sliderVars.push_back(core.var(nm));
+        values[s.index] = s.def;
         const juce::String id = "s" + juce::String(s.index);
         juce::RangedAudioParameter* p = nullptr;
-        if (s.enumNames)
-        {
-            p = new juce::AudioParameterChoice(juce::ParameterID { id, 1 }, s.label, splitEnum(s.enumNames), (int)s.def);
-        }
+        if (s.choices)
+            p = new juce::AudioParameterChoice(juce::ParameterID { id, 1 }, s.label, splitEnum(s.choices), (int)s.def);
         else
-        {
-            juce::NormalisableRange<float> r((float)s.lo, (float)s.hi, (float)s.step);
-            p = new juce::AudioParameterFloat(juce::ParameterID { id, 1 }, s.label, r, (float)s.def);
-        }
+            p = new juce::AudioParameterFloat(juce::ParameterID { id, 1 }, s.label,
+                                              juce::NormalisableRange<float>((float)s.lo, (float)s.hi, (float)s.step), (float)s.def);
         addParameter(p);
         params.push_back(p);
         lastParam.push_back(p->getValue());
@@ -44,38 +65,23 @@ AlfredProcessor::AlfredProcessor()
     }
     bypassParam = new juce::AudioParameterBool(juce::ParameterID { "bypass", 1 }, "Bypass", false);
     addParameter(bypassParam);
-    for (int i = 0; i < numSliders; ++i)
-        if (sliders[i].index == 4) powerParam = params[(size_t)i];
-    if (powerParam) powerParam->addListener(&powerListener);
+    powerParam = params[3];
+    powerParam->addListener(&powerListener);
     bypassParam->addListener(&bypassListener);
-
-    vSrate = core.var("srate"); vBlock = core.var("samplesblock"); vPlay = core.var("play_state");
-    vPdc = core.var("pdc_delay"); vSpl0 = core.var("spl0"); vSpl1 = core.var("spl1"); vPower = core.var("slider4");
-    vGa = core.var("ga"); vDelta = core.var("slider19"); vMode = core.var("slider20"); vEngine = core.var("slider24");
-    vExtNeural = core.var("ext_neural"); vExtVoice = core.var("ext_voice");
-    vEnhModel = core.var("slider25"); vEnhAmt = core.var("slider17"); vSolo = core.var("slider5"); vMuteSig = core.var("slider6");
-    vExtEnh = core.var("ext_enh"); vExtEnhOn = core.var("ext_enh_on"); vExtEnhSec = core.var("ext_enh_sec"); vExtEnhLoad = core.var("ext_enh_load");
-    vExtEnhPend = core.var("ext_enh_pend"); vExtEnhState = core.var("ext_enh_state");
     enhLive = juce::SystemStats::getEnvironmentVariable("ALFRED_ENHANCE_LIVE", {}).isNotEmpty();
-    if (vExtNeural) *vExtNeural = 2.0;      // the interface shows the engine switch; "not available" until it is loaded
 
-    // @init at a default rate; the real rate arrives with prepareToPlay (the script follows srate in @block)
-    *vSrate = 48000.0;
-    if (vBlock) *vBlock = 512;
-    if (vPlay) *vPlay = 0;
-    core.sec_init();
-    initDone = true;
-    core.sliderListener = this;
-    setLatencySamples((int)*vPdc);
-    reportedLatency = (int)*vPdc;      // the neural engine adds its own latency once it is loaded (prepareToPlay)
+    // a first state at a default rate; the real rate arrives with prepareToPlay
+    dsp.block(engineParams(true), false, false, false);
+    dsp.prepare(srate);
+    setLatencySamples(dsp.latency());
+    reportedLatency = dsp.latency();      // the neural engine adds its own latency once it is loaded (prepareToPlay)
 }
 
 AlfredProcessor::~AlfredProcessor()
 {
-    if (powerParam) powerParam->removeListener(&powerListener);
-    if (bypassParam) bypassParam->removeListener(&bypassListener);
+    powerParam->removeListener(&powerListener);
+    bypassParam->removeListener(&bypassListener);
     cancelPendingUpdate();
-    core.sliderListener = nullptr;
 }
 
 bool AlfredProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
@@ -129,8 +135,8 @@ void AlfredProcessor::loadNeural()
 
 int AlfredProcessor::enhModel() const
 {
-    if (enhModels == nullptr || vEnhModel == nullptr || std::abs(*vSrate - 48000.0) >= 1.0) return 0;
-    const int m = (int)(*vEnhModel + 0.5);
+    if (enhModels == nullptr || std::abs(srate - 48000.0) >= 1.0) return 0;
+    const int m = (int)(values[25] + 0.5);
     return (m == EnhanceModels::kRestore || m == EnhanceModels::kSidon) && enhModels->installed(m) ? m : 0;
 }
 
@@ -140,34 +146,30 @@ void AlfredProcessor::enhRun(double* const* voice, const double* const* rest, in
     const int m = enhModel();
     const bool ready = enhModels->loaded(m);
     if (!ready && pendingEnhLoad.exchange(m) != m) triggerAsyncUpdate();
-    const int delta = vDelta ? (int)(*vDelta + 0.5) : 0, solo = vSolo ? (int)(*vSolo + 0.5) : 0;
-    const bool plain = *vPower >= 0.5 && delta == 0 && (solo == 0 || (solo & 1)) && (vMuteSig == nullptr || *vMuteSig < 0.5)
-                       && (vMode == nullptr || *vMode < 0.5);
-    const double amount = plain && vEnhAmt ? *vEnhAmt * 0.01 : 0.0;
+    const int delta = (int)(values[19] + 0.5), solo = (int)(values[5] + 0.5);
+    const bool plain = powerNow && delta == 0 && (solo == 0 || (solo & 1)) && values[6] < 0.5 && values[20] < 0.5;
+    const double amount = plain ? values[17] * 0.01 : 0.0;
     // The networks need seconds of audio at once and more time than playback allows. In an offline render every
     // window is worked out on the spot; during playback a passage passes unchanged the first time, is worked out
     // in the background, and is heard restored when it plays again.
     juce::ignoreUnused(nch);
     enh.process(voice, rest, n, m, amount, isNonRealtime() || enhLive);
-    if (vExtEnhSec) *vExtEnhSec = enh.secondsEnhanced();
-    if (vExtEnhPend) *vExtEnhPend = (double)enh.waiting();
-    if (vExtEnhState) *vExtEnhState = amount > 0.0 ? (double)enh.hearing() : 0.0;
+    extEnhPend = enh.waiting();
+    extEnhState = amount > 0.0 ? enh.hearing() : 0;
 }
 
 void AlfredProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     loadNeural();       // before the lock: loading the model takes a moment
-    if (enhModels != nullptr && vEnhModel != nullptr)
+    if (enhModels != nullptr)
     {
-        const int m = (int)(*vEnhModel + 0.5);
+        const int m = (int)(values[25] + 0.5);
         std::string error;
         if (m != 0 && enhModels->installed(m)) enhModels->load(m, error);
     }
     const juce::SpinLock::ScopedLockType lock(stateLock);
-    *vSrate = sampleRate;
-    if (vBlock) *vBlock = samplesPerBlock;
-    syncParamsToSliders();
-    core.sec_block();                       // runs setup() for the new rate, which sets pdc_delay
+    syncParamsFromHost();
+    if (std::abs(sampleRate - srate) > 0.0) { srate = sampleRate; dsp.prepare(srate); }
     if (neural)
     {
         if (!front) front = std::make_unique<VoiceFront<DfnVoice>>(*neural);
@@ -178,51 +180,61 @@ void AlfredProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     enh.prepare(nchs, samplesPerBlock);
     const size_t ecap = (size_t)juce::jmax(4096, front ? front->capacity() : 0);
     for (int c = 0; c < 2; ++c) { eVoice[c].assign(4096, 0.0); eRest[c].assign(ecap, 0.0); }
-    const int lat = (int)*vPdc + neuralLatency() + enhLatency();
+    const int lat = dsp.latency() + neuralLatency() + enhLatency();
     if (lat != reportedLatency) { reportedLatency = lat; setLatencySamples(lat); }
 }
 
 // ------------------------------------------------------------------------------------------- parameters
-double AlfredProcessor::sliderToNorm(int i, double v) const
-{
-    return params[(size_t)i]->convertTo0to1((float)v);
-}
+double AlfredProcessor::toNorm(int i, double v) const { return params[(size_t)i]->convertTo0to1((float)v); }
+double AlfredProcessor::fromNorm(int i, double n) const { return (double)params[(size_t)i]->convertFrom0to1((float)n); }
 
-double AlfredProcessor::normToSlider(int i, double n) const
+void AlfredProcessor::syncParamsFromHost()
 {
-    return (double)params[(size_t)i]->convertFrom0to1((float)n);
-}
-
-void AlfredProcessor::syncParamsToSliders()
-{
-    // a host change of a parameter goes to its slider; the slider's own (double) value is kept as long as
-    // the host only echoes what the script wrote
-    for (int i = 0; i < numSliders; ++i)
+    // a host change of a parameter goes to its value; the exact value is kept as long as the host only echoes it
+    for (int i = 0; i < kNumParams; ++i)
     {
         const float p = params[(size_t)i]->getValue();
         if (! juce::exactlyEqual(p, lastParam[(size_t)i]))
         {
             lastParam[(size_t)i] = p;
-            if (sliderVars[(size_t)i]) *sliderVars[(size_t)i] = normToSlider(i, p);
+            values[kParams[i].index] = fromNorm(i, p);
         }
     }
 }
 
-void AlfredProcessor::sliderAutomate(uint64_t mask, bool endTouch)
+void AlfredProcessor::touch(uint64_t mask, bool endTouch)
 {
-    // called by the script's interface code (message thread)
-    for (int i = 0; i < numSliders; ++i)
+    // called by the interface (message thread): bit n is parameter n+1
+    for (int i = 0; i < kNumParams; ++i)
     {
-        const int bit = sliders[i].index - 1;
-        if (bit < 0 || bit > 63 || !((mask >> bit) & 1)) continue;
+        const int bit = kParams[i].index - 1;
+        if (!((mask >> bit) & 1)) continue;
         auto* p = params[(size_t)i];
-        const float n = (float)sliderToNorm(i, *sliderVars[(size_t)i]);
+        const float n = (float)toNorm(i, values[kParams[i].index]);
         lastParam[(size_t)i] = n;
         if (!inGesture[(size_t)i]) { p->beginChangeGesture(); inGesture[(size_t)i] = 1; }
         p->setValueNotifyingHost(n);
         lastParam[(size_t)i] = p->getValue();
         if (endTouch) { p->endChangeGesture(); inGesture[(size_t)i] = 0; }
     }
+}
+
+AlfredDsp::Params AlfredProcessor::engineParams(bool power) const
+{
+    AlfredDsp::Params p;
+    p.signalDb = values[1]; p.noiseDb = values[2]; p.reverbDb = values[3];
+    p.power = power && values[4] >= 0.5;
+    p.solo = (int)values[5];
+    p.muteSignal = values[6] >= 0.5; p.muteNoise = values[7] >= 0.5; p.muteReverb = values[8] >= 0.5;
+    p.noiseThrDb = values[10]; p.tonalThrDb = values[11];
+    for (int b = 0; b < 5; ++b) p.bandThrDb[b] = values[12 + b];
+    p.enhance = values[17];
+    p.delta = (int)values[19];
+    p.sfx = values[20] >= 0.5;
+    p.preserve = values[21];
+    // the analyzer averages its spectra only while the interface shows them
+    p.analyzer = values[22] >= 0.5 && values[23] >= 0.5;
+    return p;
 }
 
 void AlfredProcessor::handleAsyncUpdate()
@@ -234,10 +246,10 @@ void AlfredProcessor::handleAsyncUpdate()
     const int want = pendingEnhLoad.load();
     if (want != 0 && enhModels != nullptr)
     {
-        if (vExtEnhLoad) *vExtEnhLoad = 1.0;
+        extEnhLoad = true;
         std::string error;
         enhModels->load(want, error);
-        if (vExtEnhLoad) *vExtEnhLoad = 0.0;
+        extEnhLoad = false;
         int expected = want;
         pendingEnhLoad.compare_exchange_strong(expected, 0);
     }
@@ -267,30 +279,26 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
     const juce::SpinLock::ScopedLockType lock(stateLock);
     const int n = buffer.getNumSamples();
     const int nch = juce::jmin(2, getTotalNumInputChannels());
-    syncParamsToSliders();
+    syncParamsFromHost();
 
-    // the host's bypass (and the bypass parameter) runs the plug-in with its power off: the input comes out
-    // delayed by the latency, so switching causes no jump in timing
-    const bool hostBypass = bypassed;      // (the bypass parameter itself is linked to the power button)
-    const double powerSave = *vPower;
-    if (hostBypass) *vPower = 0.0;
+    // the host's bypass runs the plug-in with its power off: the input comes out delayed by the latency, so
+    // switching causes no jump in timing (the bypass parameter itself is linked to the power button)
+    powerNow = !bypassed && values[4] >= 0.5;
 
-    if (vBlock) *vBlock = n;
-    if (vPlay)
+    bool playing = false;
     {
-        bool playing = false; bool hasPos = false; juce::int64 tpos = 0;
+        bool hasPos = false; juce::int64 tpos = 0;
         if (auto* ph = getPlayHead())
             if (auto pos = ph->getPosition())
             {
                 playing = pos->getIsPlaying();
                 if (auto ts = pos->getTimeInSamples()) { hasPos = true; tpos = *ts; }
             }
-        *vPlay = playing ? 1.0 : 0.0;
-        // playback starts: the neural engine forgets what it heard before, as the classic engine does in its
-        // @block, so a render always begins from the same state
+        // playback starts: the neural engine forgets what it heard before, as the classic engine does, so a render
+        // always begins from the same state
         if (playing && !wasPlaying && front) front->reset();
-        // Enhance cuts the audio into windows on a fixed grid of the timeline, so a passage that plays again is
-        // cut the same way and its prepared windows are found again. A jump (loop, seek) starts a new window.
+        // Enhance cuts the audio into windows on a fixed grid of the timeline, so a passage that plays again is cut
+        // the same way and its prepared windows are found again. A jump (loop, seek) starts a new window.
         if (playing && !wasPlaying) { enh.reset(); enh.align(hasPos ? (long long)tpos : 0); jumpBudget = 8; }
         else if (playing && hasPos && expectedPos >= 0 && jumpBudget > 0 && std::abs(tpos - expectedPos) > 256)
         {
@@ -300,17 +308,15 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
         expectedPos = playing && hasPos ? tpos + n : -1;
         wasPlaying = playing;
     }
-    const bool neuralUsable = neural != nullptr && std::abs(*vSrate - 48000.0) < 1.0;
-    if (vExtNeural) *vExtNeural = neuralUsable ? 1.0 : 2.0;
+    const bool neuralUsable = neural != nullptr && std::abs(srate - 48000.0) < 1.0;
+    extNeural = neuralUsable ? 1 : 2;
     // when the neural engine delivers the voice, the classic engine must not look for noise in it a second time
-    const bool neuralOn = neural != nullptr && front != nullptr && neuralUsable && *vPower >= 0.5
-                          && (vMode == nullptr || *vMode < 0.5) && (vEngine == nullptr || *vEngine >= 0.5);
-    if (vExtVoice) *vExtVoice = neuralOn ? 1.0 : 0.0;
+    const bool neuralOn = neural != nullptr && front != nullptr && neuralUsable && powerNow && values[20] < 0.5 && values[24] >= 0.5;
     const int em = enhModel();
-    if (vExtEnh) *vExtEnh = enhModels == nullptr || std::abs(*vSrate - 48000.0) >= 1.0 ? 0.0
-                           : (enhModels->installed(EnhanceModels::kRestore) ? 1.0 : 0.0) + (enhModels->installed(EnhanceModels::kSidon) ? 2.0 : 0.0);
-    if (vExtEnhOn) *vExtEnhOn = em != 0 ? 1.0 : 0.0;       // the classic engine's own Enhance steps aside
-    core.sec_block();
+    extEnh = enhModels == nullptr || std::abs(srate - 48000.0) >= 1.0 ? 0
+           : (enhModels->installed(EnhanceModels::kRestore) ? 1 : 0) + (enhModels->installed(EnhanceModels::kSidon) ? 2 : 0);
+    extEnhOn = em != 0;       // the classic engine's own Enhance steps aside
+    dsp.block(engineParams(!bypassed), playing, em != 0, neuralOn);
 
     T* l = buffer.getWritePointer(0);
     T* r = nch > 1 ? buffer.getWritePointer(1) : nullptr;
@@ -321,11 +327,10 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
     {
         for (int i = 0; i < n; ++i)
         {
-            *vSpl0 = (double)l[i];
-            *vSpl1 = r ? (double)r[i] : (double)l[i];
-            core.sec_sample();
-            l[i] = (T)*vSpl0;
-            if (r) r[i] = (T)*vSpl1;
+            double a = (double)l[i], b = r ? (double)r[i] : (double)l[i];
+            dsp.processSample(a, b);
+            l[i] = (T)a;
+            if (r) r[i] = (T)b;
         }
         if (em != 0)
         {
@@ -343,9 +348,8 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
     {
         // ---- with the neural voice engine in front: the network's voice goes through the classic engine, and what
         // the network took away comes back at the level of the Noise fader
-        const bool want = neuralOn;
         double levelHi, levelLo;
-        VoiceFront<DfnVoice>::levels(vGa ? *vGa : 1.0, vDelta ? (int)(*vDelta + 0.5) : 0, *vPower >= 0.5, levelHi, levelLo);
+        VoiceFront<DfnVoice>::levels(dsp.noiseGain(), (int)(values[19] + 0.5), powerNow, levelHi, levelLo);
         const int cap = front->capacity();
         for (int start = 0; start < n; start += cap)
         {
@@ -353,34 +357,31 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
             for (int i = 0; i < len; ++i) { nIn[0][(size_t)i] = (float)l[start + i]; if (r) nIn[1][(size_t)i] = (float)r[start + i]; }
             const float* ip[2] = { nIn[0].data(), nIn[1].data() };
             double* cp[2] = { nCore[0].data(), nCore[1].data() };
-            front->pre(ip, cp, len, want);
+            front->pre(ip, cp, len, neuralOn);
             for (int i = 0; i < len; ++i)
             {
-                *vSpl0 = cp[0][i];
-                *vSpl1 = r ? cp[1][i] : cp[0][i];
-                core.sec_sample();
-                cp[0][i] = *vSpl0;
-                if (r) cp[1][i] = *vSpl1;
+                double a = cp[0][i], b = r ? cp[1][i] : cp[0][i];
+                dsp.processSample(a, b);
+                cp[0][i] = a;
+                if (r) cp[1][i] = b;
             }
             if (em != 0)
             {
                 // the rest is kept apart, so that only the voice is restored
                 for (int c = 0; c < 2; ++c) std::fill(eRest[c].begin(), eRest[c].begin() + len, 0.0);
                 double* rp[2] = { eRest[0].data(), eRest[1].data() };
-                front->post(rp, len, levelHi, levelLo, (int)*vPdc);
+                front->post(rp, len, levelHi, levelLo, dsp.latency());
                 const double* rc[2] = { rp[0], rp[1] };
                 enhRun(cp, rc, len, nch);
             }
             else
-                front->post(cp, len, levelHi, levelLo, (int)*vPdc);
+                front->post(cp, len, levelHi, levelLo, dsp.latency());
             for (int i = 0; i < len; ++i) { l[start + i] = (T)cp[0][i]; if (r) r[start + i] = (T)cp[1][i]; }
         }
     }
     for (int ch = nch; ch < buffer.getNumChannels(); ++ch) buffer.clear(ch, 0, n);
 
-    if (hostBypass) *vPower = powerSave;
-
-    const int lat = (int)*vPdc + neuralLatency() + enhLatency();
+    const int lat = dsp.latency() + neuralLatency() + enhLatency();
     if (lat != reportedLatency) { reportedLatency = lat; pendingLatency = lat; triggerAsyncUpdate(); }
 }
 
@@ -390,6 +391,7 @@ void AlfredProcessor::processBlockBypassed(juce::AudioBuffer<float>& b, juce::Mi
 void AlfredProcessor::processBlockBypassed(juce::AudioBuffer<double>& b, juce::MidiBuffer&) { process(b, true); }
 
 // ------------------------------------------------------------------------------------------- state
+// Format (unchanged since 0.30): magic, version, count, then (index, value) pairs, then the engine's float stream.
 void AlfredProcessor::getStateInformation(juce::MemoryBlock& dest)
 {
     juce::MemoryOutputStream out(dest, false);
@@ -397,13 +399,13 @@ void AlfredProcessor::getStateInformation(juce::MemoryBlock& dest)
     std::vector<double> vals;
     {
         const juce::SpinLock::ScopedLockType lock(stateLock);
-        for (int i = 0; i < numSliders; ++i) vals.push_back(sliderVars[(size_t)i] ? *sliderVars[(size_t)i] : 0.0);
-        core.serializeWrite(ser);
+        for (const auto& s : kParams) vals.push_back(values[s.index]);
+        dsp.saveState(ser);
     }
     out.writeInt((int)kStateMagic);
     out.writeInt(kStateVersion);
-    out.writeInt(numSliders);
-    for (int i = 0; i < numSliders; ++i) { out.writeInt(sliders[i].index); out.writeDouble(vals[(size_t)i]); }
+    out.writeInt(kNumParams);
+    for (int i = 0; i < kNumParams; ++i) { out.writeInt(kParams[i].index); out.writeDouble(vals[(size_t)i]); }
     out.writeInt((int)ser.size());
     for (float f : ser) out.writeFloat(f);
 }
@@ -425,16 +427,16 @@ void AlfredProcessor::setStateInformation(const void* data, int size)
     {
         const juce::SpinLock::ScopedLockType lock(stateLock);
         for (auto& [idx, v] : vals)
-            for (int i = 0; i < numSliders; ++i)
-                if (sliders[i].index == idx && sliderVars[(size_t)i])
+            for (int i = 0; i < kNumParams; ++i)
+                if (kParams[i].index == idx)
                 {
-                    *sliderVars[(size_t)i] = v;
-                    lastParam[(size_t)i] = (float)sliderToNorm(i, v);
+                    values[idx] = v;
+                    lastParam[(size_t)i] = (float)toNorm(i, v);
                     touched.push_back(i);
                 }
-        core.serializeRead(ser.data(), ser.size());
+        dsp.loadState(ser.data(), ser.size());
     }
-    // tell the host the loaded values (the sliders keep their exact values: lastParam already matches)
+    // tell the host the loaded values (the exact values stay: lastParam already matches)
     for (int i : touched) params[(size_t)i]->setValueNotifyingHost(lastParam[(size_t)i]);
 }
 

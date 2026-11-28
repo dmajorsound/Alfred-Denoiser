@@ -1,20 +1,14 @@
 #include "PluginEditor.h"
 #include <cstring>
+#include "../dsp/AlfredDsp.h"
 
 // ------------------------------------------------------------------------------------------- editor
-AlfredEditor::AlfredEditor(AlfredProcessor& p) : AudioProcessorEditor(&p), proc(p), gfx(p.core)
+AlfredEditor::AlfredEditor(AlfredProcessor& p) : AudioProcessorEditor(&p), proc(p)
 {
-    auto& c = proc.core;
-    mx = c.var("mouse_x"); my = c.var("mouse_y"); mcap = c.var("mouse_cap"); mwheel = c.var("mouse_wheel");
-    gw = c.var("gfx_w"); gh = c.var("gfx_h"); gretina = c.var("gfx_ext_retina");
-    c.gfx = &gfx;
     setWantsKeyboardFocus(true);
     setOpaque(true);
     setResizable(true, true);
     setResizeLimits(400, 200, 2400, 2400);
-    wantKey = proc.core.var("uwantk"); wantH = proc.core.var("uwanth");
-    updFlag = proc.core.var("ext_update"); updA = proc.core.var("ext_upd_a"); updB = proc.core.var("ext_upd_b"); updOpen = proc.core.var("ext_upd_open"); manualOpen = proc.core.var("ext_manual_open");
-    updDl = proc.core.var("ext_upd_dl"); updProg = proc.core.var("ext_upd_prog"); updMenu = proc.core.var("ext_upd_menu"); updTipId = proc.core.var("ext_upd_tipid");
     // a downloaded update that should install opens on the message thread (the download ends on its own thread)
     static bool hooked = false;
     if (!hooked)
@@ -24,14 +18,13 @@ AlfredEditor::AlfredEditor(AlfredProcessor& p) : AudioProcessorEditor(&p), proc(
         { juce::MessageManager::callAsync([f] { UpdateDownload::openInstaller(f); }); };
     }
     updateCheck->start();
-    setSize(AlfredCore::gfxWidth(), AlfredCore::gfxHeight());
+    setSize(AlfredView::kWidth, AlfredView::kHeight);
     startTimerHz(60);
 }
 
 AlfredEditor::~AlfredEditor()
 {
     stopTimer();
-    proc.core.gfx = nullptr;
 }
 
 int AlfredEditor::capFromMods(const juce::ModifierKeys& m) const
@@ -46,22 +39,22 @@ int AlfredEditor::capFromMods(const juce::ModifierKeys& m) const
     return cap;
 }
 
-void AlfredEditor::updateMouse(const juce::MouseEvent& e, bool)
+void AlfredEditor::updateMouse(const juce::MouseEvent& e)
 {
-    if (mx) *mx = std::floor(e.position.x * lastScale);
-    if (my) *my = std::floor(e.position.y * lastScale);
-    if (mcap) *mcap = capFromMods(e.mods);
+    input.mouseX = std::floor(e.position.x * lastScale);
+    input.mouseY = std::floor(e.position.y * lastScale);
+    input.cap = capFromMods(e.mods);
 }
 
-void AlfredEditor::mouseMove(const juce::MouseEvent& e) { updateMouse(e, false); lastInputAt = juce::Time::getMillisecondCounterHiRes(); }
-void AlfredEditor::mouseDrag(const juce::MouseEvent& e) { updateMouse(e, true); lastInputAt = juce::Time::getMillisecondCounterHiRes(); }   // drawn with the next frame
-void AlfredEditor::mouseExit(const juce::MouseEvent& e) { updateMouse(e, false); }
+void AlfredEditor::mouseMove(const juce::MouseEvent& e) { updateMouse(e); lastInputAt = juce::Time::getMillisecondCounterHiRes(); }
+void AlfredEditor::mouseDrag(const juce::MouseEvent& e) { updateMouse(e); lastInputAt = juce::Time::getMillisecondCounterHiRes(); }   // drawn with the next frame
+void AlfredEditor::mouseExit(const juce::MouseEvent& e) { updateMouse(e); }
 
 void AlfredEditor::mouseDown(const juce::MouseEvent& e)
 {
     grabKeyboardFocus();
     buttons = (e.mods.isLeftButtonDown() ? 1 : 0) | (e.mods.isRightButtonDown() ? 2 : 0) | (e.mods.isMiddleButtonDown() ? 64 : 0);
-    updateMouse(e, true);
+    updateMouse(e);
     lastInputAt = juce::Time::getMillisecondCounterHiRes();
     frame_(true);               // a click is seen at once, even between two frames
 }
@@ -70,18 +63,18 @@ void AlfredEditor::mouseUp(const juce::MouseEvent& e)
 {
     frame_(true);
     buttons = 0;
-    updateMouse(e, false);
+    updateMouse(e);
 }
 
 void AlfredEditor::mouseWheelMove(const juce::MouseEvent& e, const juce::MouseWheelDetails& w)
 {
-    updateMouse(e, false);
-    if (mwheel) *mwheel += (double)w.deltaY * 960.0;
+    updateMouse(e);
+    input.wheel += (double)w.deltaY * 960.0;
 }
 
 void AlfredEditor::modifierKeysChanged(const juce::ModifierKeys& m)
 {
-    if (mcap) *mcap = capFromMods(m);
+    input.cap = capFromMods(m);
 }
 
 bool AlfredEditor::keyPressed(const juce::KeyPress& k)
@@ -90,14 +83,9 @@ bool AlfredEditor::keyPressed(const juce::KeyPress& k)
     if (k == juce::KeyPress::returnKey) code = 13;
     else if (k == juce::KeyPress::backspaceKey) code = 8;
     else if (k == juce::KeyPress::escapeKey) code = 27;
-    else if (k == juce::KeyPress::deleteKey) code = 6579564;
-    else if (k == juce::KeyPress::leftKey) code = 1818584692;
-    else if (k == juce::KeyPress::rightKey) code = 1919379572;
-    else if (k == juce::KeyPress::upKey) code = 30064;
-    else if (k == juce::KeyPress::downKey) code = 1685026670;
     else if (k.getTextCharacter() >= 32) code = (int)k.getTextCharacter();
     if (code == 0) return false;
-    gfx.keys.push_back(code);
+    input.keys.push_back(code);
     return true;
 }
 
@@ -114,24 +102,28 @@ void AlfredEditor::frame_(bool forced)
     }
     lastFrameAt = now;
     struct Cost { AlfredEditor& e; double t0; ~Cost() { e.lastFrameMs = juce::Time::getMillisecondCounterHiRes() - t0; } } cost { *this, now };
-    // a newer release on GitHub? The script shows an UPDATE button in the footer; a click on it opens the page
-    if (updFlag && *updFlag < 0.5)
+    // a newer release on GitHub? The footer shows it; a click downloads it (or opens the page)
+    if (!updFound && UpdateCheck::state(updA, updB, updPage) == 1) updFound = true;
+    AlfredView::Info info;
+    info.neural = proc.extNeural.load();
+    info.enhInstalled = proc.extEnh.load();
+    info.enhOn = proc.extEnhOn.load(); info.enhLoading = proc.extEnhLoad.load();
+    info.enhPending = proc.extEnhPend.load(); info.enhState = proc.extEnhState.load();
+    info.version = JucePlugin_VersionString;
     {
-        int a = 0, b = 0;
-        if (UpdateCheck::state(a, b, updPage) == 1) { if (updA) *updA = a; if (updB) *updB = b; *updFlag = 1.0; }
+        // "0.51.0" -> "0.51 beta"
+        juce::String v(JucePlugin_VersionString);
+        if (v.endsWith(".0")) v = v.dropLastCharacters(2);
+        info.version = (v + " beta").toStdString();
     }
-    if (updFlag && *updFlag >= 0.5)
+    if (updFound)
     {
+        info.update = true; info.updA = updA; info.updB = updB;
         double prog = 0.0;
-        const int dl = UpdateDownload::get().status(&prog);
-        if (updDl) *updDl = dl;
-        if (updProg) *updProg = prog;
-        updateTip();
+        info.updDl = UpdateDownload::get().status(&prog);
+        info.updProg = prog;
+        info.updTip = updateTip(updA, updB).toStdString();
     }
-    if (updOpen && *updOpen >= 0.5) { *updOpen = 0.0; updateClick(); }
-    if (updMenu && *updMenu >= 0.5) { *updMenu = 0.0; updateMenu(); }
-    // READ MANUAL in the help panel: the manual on dmajorsound.com
-    if (manualOpen && *manualOpen >= 0.5) { *manualOpen = 0.0; juce::URL("https://dmajorsound.com/software/alfred/manual.html").launchInDefaultBrowser(); }
     const int pw = juce::jmax(1, juce::roundToInt(getWidth() * lastScale));
     const int ph = juce::jmax(1, juce::roundToInt(getHeight() * lastScale));
     bool all = false;
@@ -142,20 +134,18 @@ void AlfredEditor::frame_(bool forced)
         frame.clear(frame.getBounds(), juce::Colours::black);
         all = true;
     }
-    if (gw) *gw = pw;
-    if (gh) *gh = ph;
-    if (gretina) *gretina = lastScale;
-    gfx.begin(frame);
-    proc.core.sec_gfx();
-    gfx.end();
+    input.cap = (input.cap & ~3) | (buttons & 3);
+    canvas.begin(frame);
+    view.frame(canvas, pw, ph, input, *this, info);
+    canvas.end();
 
-    // the script says how tall its layout wants to be (spectrum folded or open, Basic or Expert tab);
+    // the layout says how tall it wants to be (spectrum folded or open, Basic or Expert tab);
     // when that changes, the window takes that height at its current width
-    if (wantKey && wantH && *wantKey != lastWantKey && *wantH > 0)
+    if (view.wantKey() != lastWantKey && view.wantHeight() > 0)
     {
-        lastWantKey = *wantKey;
+        lastWantKey = view.wantKey();
         const int w = getWidth();
-        const int h = juce::jlimit(200, 2400, juce::roundToInt(*wantH * (double)w / 664.0));
+        const int h = juce::jlimit(200, 2400, juce::roundToInt(view.wantHeight() * (double)w / 664.0));
         if (h != getHeight()) { setSize(w, h); return; }
     }
 
@@ -201,17 +191,11 @@ void AlfredEditor::paint(juce::Graphics& g)
 }
 
 // ---- update straight from GitHub (as in OLAAF)
-static juce::String updVersion(double* a, double* b)
+juce::String AlfredEditor::updateTip(int a, int b)
 {
-    return juce::String(a ? (int)*a : 0) + "." + juce::String(b ? (int)*b : 0);
-}
-
-void AlfredEditor::updateTip()
-{
-    if (updTipId == nullptr || *updTipId < 80000.0) return;
     double prog = 0.0; juce::File path; juce::String err;
     const int dl = UpdateDownload::get().status(&prog, &path, &err);
-    const juce::String v = updVersion(updA, updB);
+    const juce::String v = juce::String(a) + "." + juce::String(b);
     const juce::String dir = UpdateDownload::get().folder().getFileName();
     const bool direct = UpdateCheck::asset().isNotEmpty();
     juce::String t;
@@ -221,8 +205,7 @@ void AlfredEditor::updateTip()
     else t = direct ? "Alfred " + v + " is out. Click to download and install it. Right-click: more choices."
                     : "Alfred " + v + " is out. Click to open the download page.";
     if (t.length() > 104) t = t.substring(0, 101) + "...";
-    proc.core.str(*updTipId) = t.toStdString();
-    if (auto* ts = proc.core.var("ext_upd_tipset")) *ts = 1.0;
+    return t;
 }
 
 void AlfredEditor::updateClick()

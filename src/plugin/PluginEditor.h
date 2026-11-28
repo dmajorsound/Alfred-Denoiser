@@ -1,11 +1,12 @@
 #pragma once
 #include <juce_gui_basics/juce_gui_basics.h>
 #include "PluginProcessor.h"
-#include "JuceGfx.h"
+#include "../ui/AlfredView.h"
+#include "../ui/Canvas.h"
 #include "UpdateCheck.h"
 #include "UpdateDownload.h"
 
-class AlfredEditor : public juce::AudioProcessorEditor, private juce::Timer
+class AlfredEditor : public juce::AudioProcessorEditor, private juce::Timer, private AlfredView::Host
 {
 public:
     explicit AlfredEditor(AlfredProcessor&);
@@ -25,27 +26,35 @@ public:
 
 private:
     void timerCallback() override { frame_(false); }
-    // one frame of the script's interface. Not forced: skipped when the last frame was too recent - 60 frames a
-    // second while the mouse is busy, 30 otherwise, and never more than a quarter of the message thread's time,
-    // so the host's own window (play cursor, meters) always keeps running.
+    // one frame of the interface. Not forced: skipped when the last frame was too recent - 60 frames a second while
+    // the mouse is busy, 30 otherwise, and never more than a quarter of the message thread's time, so the host's own
+    // window (play cursor, meters) always keeps running.
     void frame_(bool forced);
     double lastFrameAt = 0.0, lastFrameMs = 0.0, lastInputAt = 0.0;
-    void updateMouse(const juce::MouseEvent& e, bool down);
+    void updateMouse(const juce::MouseEvent& e);
     int capFromMods(const juce::ModifierKeys& m) const;
 
+    // ---- AlfredView::Host
+    double param(int index) const override { return proc.param(index); }
+    void setParam(int index, double value) override { proc.setParam(index, value); }
+    void touch(uint64_t mask, bool endGesture) override { proc.touch(mask, endGesture); }
+    const AlfredDsp& dsp() const override { return proc.dsp; }
+    void learn() override { proc.dsp.requestLearn = true; }
+    void clearPrint() override { proc.dsp.requestClear = true; }
+    void openManual() override { juce::URL("https://dmajorsound.com/software/alfred/manual.html").launchInDefaultBrowser(); }
+    void updateClick() override;                // the note in the footer: download and install, install, or the page
+    void updateMenu() override;                 // its right-click menu
+    juce::String updateTip(int a, int b);       // the text under the mouse for the note
+
     AlfredProcessor& proc;
-    JuceGfx gfx;
+    AlfredView view;
+    AlfredView::Input input;
+    Canvas canvas;
     juce::Image frame;      // the frame being drawn
     juce::Image shown;      // the frame that is on screen
-    double* wantKey = nullptr; double* wantH = nullptr; double lastWantKey = 0;   // layout height asked for by the script
-    double* mx; double* my; double* mcap; double* mwheel;
-    double* gw; double* gh; double* gretina;
+    int lastWantKey = 0;    // the layout's height changes with the tab and the spectrum
     juce::SharedResourcePointer<UpdateCheck> updateCheck;   // one for all open Alfred windows
-    double* updFlag = nullptr; double* updA = nullptr; double* updB = nullptr; double* updOpen = nullptr; double* manualOpen = nullptr;
-    double* updDl = nullptr; double* updProg = nullptr; double* updMenu = nullptr; double* updTipId = nullptr;
-    void updateClick();                         // the note in the footer: download and install, install, or the page
-    void updateMenu();                          // its right-click menu
-    void updateTip();                           // the text under the mouse for the note
+    bool updFound = false; int updA = 0, updB = 0;
     std::unique_ptr<juce::FileChooser> folderChooser;
     juce::String updPage;
     int buttons = 0;

@@ -1,8 +1,8 @@
 // End-to-end test of the neural voice engine in front of the classic engine, without a host.
 // fronttest <onnxruntime library> <deepfilternet3_48k.bin | model.onnx> <in.f32 mono> <out.f32> [name=value ...]
 // (a .bin file runs DeepFilterNet3, the plug-in's engine; an .onnx file DPDFNet through ONNX Runtime)
-//   names: sliderN (JSFX slider), e.g. slider2=-21 slider19=2
-#include "AlfredCore.h"
+//   names: sliderN (parameter N, numbered as the host knows them), e.g. slider2=-21 slider19=2
+#include "../src/dsp/AlfredDsp.h"
 #include "../src/neural/VoiceFront.h"
 #include "../src/neural/Enhance.h"
 #include <cstdio>
@@ -14,13 +14,24 @@
 template <class Engine> int run(Engine& nv, int argc, char** argv)
 {
     VoiceFront<Engine> front(nv);
-    AlfredCore fx; fx.reserveMemory(32 * 65536);
-    *fx.var("srate") = 48000; *fx.var("play_state") = 1; fx.sec_init();
+    AlfredDsp fx;
+    double s[26] = { 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50, 0, 0, 0, 0 };
     for (int i = 5; i < argc; ++i)
     {
-        char* eq = std::strchr(argv[i], '='); if (!eq) continue; *eq = 0;
-        if (double* v = fx.var(argv[i])) *v = std::atof(eq + 1);
+        int k = 0; double v = 0;
+        if (std::sscanf(argv[i], "slider%d=%lf", &k, &v) == 2 && k >= 1 && k <= 25) s[k] = v;
     }
+    auto params = [&](bool power)
+    {
+        AlfredDsp::Params p;
+        p.signalDb = s[1]; p.noiseDb = s[2]; p.reverbDb = s[3]; p.power = power; p.solo = (int)s[5];
+        p.muteSignal = s[6] >= 0.5; p.muteNoise = s[7] >= 0.5; p.muteReverb = s[8] >= 0.5;
+        p.noiseThrDb = s[10]; p.tonalThrDb = s[11];
+        for (int b = 0; b < 5; ++b) p.bandThrDb[b] = s[12 + b];
+        p.enhance = s[17]; p.delta = (int)s[19]; p.sfx = s[20] >= 0.5; p.preserve = s[21];
+        return p;
+    };
+    fx.prepare(48000.0);
     FILE* f = std::fopen(argv[3], "rb"); std::vector<float> x; float buf[4096]; size_t r;
     while ((r = std::fread(buf, 4, 4096, f)) > 0) x.insert(x.end(), buf, buf + r);
     std::fclose(f);
@@ -31,7 +42,6 @@ template <class Engine> int run(Engine& nv, int argc, char** argv)
     const int n = (int)x.size(), cap = 4096;
     front.prepare(48000.0, 1, cap);
     std::vector<float> out((size_t)n); std::vector<double> core((size_t)cap);
-    double* spl0 = fx.var("spl0"); double* spl1 = fx.var("spl1");
     const int sizes[6] = { 64, 1024, 333, 2048, 7, 480 };
     // Enhance as the plug-in runs it: set ALFRED_ENH_DIR to the folder with the models. ALFRED_ENH_PLAYBACK: as in
     // playback (windows are prepared in the background; a pass waits for them at its end), else as in a render.
@@ -45,9 +55,7 @@ template <class Engine> int run(Engine& nv, int argc, char** argv)
         if (pass > 0)
         {
             // playback stops (a little silence runs through), then starts again
-            *fx.var("play_state") = 0;
-            for (int b = 0; b < 20; ++b) { fx.sec_block(); for (int i = 0; i < 256; ++i) { *spl0 = 0; *spl1 = 0; fx.sec_sample(); } }
-            *fx.var("play_state") = 1;
+            for (int b = 0; b < 20; ++b) { fx.block(params(s[4] >= 0.5), false, false, false); for (int i = 0; i < 256; ++i) { double a = 0, c = 0; fx.processSample(a, c); } }
             front.reset();
         }
         if (em) { enh.reset(); enh.align(startPos); }
@@ -55,32 +63,28 @@ template <class Engine> int run(Engine& nv, int argc, char** argv)
         {
             const int want_bs = bsArg > 0 ? bsArg : sizes[k % 6];
             const int m = n - p < want_bs ? n - p : want_bs;
-            if (double* v = fx.var("samplesblock")) *v = m;
-            if (double* v = fx.var("ext_neural")) *v = 1;
             // as the plug-in does it: the classic engine is told whether the neural engine delivers the voice
-            const bool power = *fx.var("slider4") >= 0.5;
-            const bool want = power && *fx.var("slider20") < 0.5 && *fx.var("slider24") >= 0.5;
-            if (double* v = fx.var("ext_voice")) *v = want ? 1 : 0;
-            fx.sec_block();
-            double hi, lo; VoiceFront<Engine>::levels(*fx.var("ga"), (int)(*fx.var("slider19") + 0.5), power, hi, lo);
+            const bool power = s[4] >= 0.5;
+            const bool want = power && s[20] < 0.5 && s[24] >= 0.5;
+            const int model = em ? (int)(s[25] + 0.5) : 0;
+            fx.block(params(power), true, model != 0, want);
+            double hi, lo; VoiceFront<Engine>::levels(fx.noiseGain(), (int)(s[19] + 0.5), power, hi, lo);
             const float* ip[2] = { x.data() + p, x.data() + p }; double* cp[2] = { core.data(), core.data() };
             front.pre(ip, cp, m, want);
-            for (int i = 0; i < m; ++i) { *spl0 = core[(size_t)i]; *spl1 = core[(size_t)i]; fx.sec_sample(); core[(size_t)i] = *spl0; }
-            const int model = em && fx.var("slider25") ? (int)(*fx.var("slider25") + 0.5) : 0;
-            if (double* v = fx.var("ext_enh_on")) *v = model != 0 ? 1 : 0;
+            for (int i = 0; i < m; ++i) { double a = core[(size_t)i], c = core[(size_t)i]; fx.processSample(a, c); core[(size_t)i] = a; }
             if (model != 0)
             {
                 std::string err; em->load(model, err);
                 std::fill(restBuf.begin(), restBuf.end(), 0.0);
                 double* rp[2] = { restBuf.data(), restBuf.data() };
-                front.post(rp, m, hi, lo, (int)*fx.var("pdc_delay"));
+                front.post(rp, m, hi, lo, fx.latency());
                 const double* rc[2] = { restBuf.data(), restBuf.data() };
-                const bool plain = power && (int)(*fx.var("slider19") + 0.5) == 0;
-                const double amount = plain ? *fx.var("slider17") * 0.01 : 0.0;
+                const bool plain = power && (int)(s[19] + 0.5) == 0;
+                const double amount = plain ? s[17] * 0.01 : 0.0;
                 enh.process(cp, rc, m, model, amount, enhOffline);
             }
             else
-            front.post(cp, m, hi, lo, (int)*fx.var("pdc_delay"));
+            front.post(cp, m, hi, lo, fx.latency());
             for (int i = 0; i < m; ++i) out[(size_t)(p + i)] = (float)core[(size_t)i];
             p += m;
         }
@@ -88,7 +92,7 @@ template <class Engine> int run(Engine& nv, int argc, char** argv)
         while (em && enh.waiting() > 0) std::this_thread::sleep_for(std::chrono::milliseconds(50));
         if (em) std::this_thread::sleep_for(std::chrono::milliseconds(300));
     }
-    std::fprintf(stderr, "latency %d\n", (int)*fx.var("pdc_delay") + Engine::kLatency);
+    std::fprintf(stderr, "latency %d\n", fx.latency() + Engine::kLatency);
     FILE* o = std::fopen(argv[4], "wb"); std::fwrite(out.data(), 4, out.size(), o); std::fclose(o);
     return 0;
 }
