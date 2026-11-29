@@ -20,7 +20,7 @@ Quit your DAW first, then open the .dmg:
 2. macOS says it can’t be opened? Click **Done**, then double-click **Blocked? Open Privacy & Security**, scroll down and click **Open Anyway**.
 3. Double-click **Install Alfred** again and choose **Open**.
 
-The installer is free and not signed by Apple, so macOS asks once. Start your DAW; if Alfred does not show up in REAPER: **Options → Preferences → Plug-ins → VST** (or CLAP) **→ Re-scan**.
+The installer is not signed by Apple, so macOS blocks it the first time. Start your DAW; if Alfred does not show up in REAPER: **Options → Preferences → Plug-ins → VST** (or CLAP) **→ Re-scan**.
 
 ### Install on Windows
 Quit your DAW, open the installer and click through. It puts Alfred into the common plug-in folders.

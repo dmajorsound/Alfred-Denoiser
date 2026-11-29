@@ -95,7 +95,7 @@ def dmg(k, ic, lg):
         for j, line in enumerate(lines):
             d.text((52 * k, (y + 20 * j) * k), line, font=body, fill=INK, anchor="lm")
         y += 20 * len(lines) + (4 if len(lines) > 1 else 0)
-    d.text((24 * k, 394 * k), "Quit your DAW first. The installer is free and not signed by Apple, so macOS asks once.", font=foot, fill=GRAY, anchor="lm")
+    d.text((24 * k, 394 * k), "Quit your DAW first. The installer is not signed by Apple, so macOS blocks it the first time – step 2 lets it through.", font=foot, fill=GRAY, anchor="lm")
     return img
 
 

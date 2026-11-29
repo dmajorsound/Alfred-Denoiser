@@ -16,10 +16,10 @@ on:
         default: ""
 
 env:
-  VERSION: "0.51 beta"        # shown in the installers
-  FILEVER: "0.51_beta"        # used in the file names
-  PKGVER: "0.51.0"
-  DMGVER: "0.51-beta"
+  VERSION: "0.52 beta"        # shown in the installers
+  FILEVER: "0.52_beta"        # used in the file names
+  PKGVER: "0.52.0"
+  DMGVER: "0.52-beta"
   ORTVER: "1.22.0"            # ONNX Runtime (taken from its official Python package) that runs the neural voice engine            # numeric version for the macOS package receipts
 
 jobs:

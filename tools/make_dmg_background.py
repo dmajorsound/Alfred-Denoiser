@@ -17,7 +17,7 @@ STEPS = [
      "Blocked? Open Privacy & Security, scroll down and click Open Anyway."],
     ["Double-click Install Alfred again and choose Open."],
 ]
-FOOTER = "Quit your DAW first. The installer is free and not signed by Apple, so macOS asks once."
+FOOTER = "Quit your DAW first. The installer is not signed by Apple, so macOS blocks it the first time – step 2 lets it through."
 
 INK, GRAY, RULE, BLUE, WHITE = (30, 30, 30), (90, 90, 90), (226, 226, 226), (76, 147, 220), (255, 255, 255)
 
