@@ -135,18 +135,29 @@ void AlfredEditor::frame_(bool forced)
         all = true;
     }
     input.cap = (input.cap & ~3) | (buttons & 3);
+    // while the host has not yet given the window the height the layout asked for, the layout is drawn for that
+    // height (cut off at the bottom for a moment) instead of shrinking everything to fit the old one
+    if (pendingH > 0 && (getHeight() == pendingH || now - pendingSince > 1500.0)) pendingH = 0;
+    const int layoutPh = pendingH > 0 ? juce::roundToInt(pendingH * lastScale) : 0;
     canvas.begin(frame);
-    view.frame(canvas, pw, ph, input, *this, info);
+    view.frame(canvas, pw, ph, input, *this, info, layoutPh);
     canvas.end();
 
     // the layout says how tall it wants to be (spectrum folded or open, Basic or Expert tab);
     // when that changes, the window takes that height at its current width
-    if (view.wantKey() != lastWantKey && view.wantHeight() > 0)
+    if (!inPaint && view.wantKey() != lastWantKey && view.wantHeight() > 0)
     {
         lastWantKey = view.wantKey();
         const int w = getWidth();
         const int h = juce::jlimit(200, 2400, juce::roundToInt(view.wantHeight() * (double)w / 664.0));
-        if (h != getHeight()) { setSize(w, h); return; }
+        if (h != getHeight())
+        {
+            pendingH = h; pendingSince = now;
+            setSize(w, h);
+            // draw at once for the new layout, so the old one is never shown in the new size
+            frame_(true);
+            return;
+        }
     }
 
     // Only what changed since the last frame goes to the screen: the new frame is compared with the one that is
@@ -173,7 +184,7 @@ void AlfredEditor::frame_(bool forced)
             std::memcpy(rb, ra, rowBytes);
         }
     }
-    if (y1 < 0) return;
+    if (y1 < 0 || inPaint) return;
     const float inv = 1.0f / lastScale;
     repaint(juce::Rectangle<int>::leftTopRightBottom((int)std::floor((float)x0 * inv) - 1, (int)std::floor((float)y0 * inv) - 1,
                                                      (int)std::ceil((float)(x1 + 1) * inv) + 1, (int)std::ceil((float)(y1 + 1) * inv) + 1)
@@ -186,8 +197,20 @@ void AlfredEditor::paint(juce::Graphics& g)
     if (s > 0.5f && std::abs(s - lastScale) > 0.01f) lastScale = s;
     // the image has exactly the screen's pixels: no filtering needed when it is drawn
     g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
-    if (shown.isValid()) g.drawImage(shown, getLocalBounds().toFloat());
-    else g.fillAll(juce::Colours::black);
+    // the window has a new size the last frame was not drawn for (a tab change, the host resizing it): draw a
+    // frame for this size now, instead of stretching the old picture to fit
+    const int pw = juce::jmax(1, juce::roundToInt(getWidth() * lastScale)), ph = juce::jmax(1, juce::roundToInt(getHeight() * lastScale));
+    if (!shown.isValid() || shown.getWidth() != pw || shown.getHeight() != ph)
+    {
+        inPaint = true;
+        frame_(true);
+        inPaint = false;
+    }
+    // the picture is drawn at its own size, never stretched; what it does not cover is window background
+    const int bg = view.backgroundColor();
+    g.fillAll(juce::Colour((juce::uint8)(bg >> 16 & 255), (juce::uint8)(bg >> 8 & 255), (juce::uint8)(bg & 255)));
+    if (shown.isValid())
+        g.drawImage(shown, juce::Rectangle<float>(0.0f, 0.0f, (float)shown.getWidth() / lastScale, (float)shown.getHeight() / lastScale));
 }
 
 // ---- update straight from GitHub (as in OLAAF)

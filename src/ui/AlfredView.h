@@ -57,7 +57,10 @@ public:
     };
 
     AlfredView();
-    void frame(Canvas& c, int width, int height, Input& in, Host& host, const Info& info);
+    // layoutHeight: the height the window is about to have (a resize the host has not done yet), or 0. The layout
+    // takes its scale from that height, so a tab change never shows the window shrunk for a moment.
+    void frame(Canvas& c, int width, int height, Input& in, Host& host, const Info& info, int layoutHeight = 0);
+    int backgroundColor() const { return cBG; }
 
     // the height the layout wants at a width of 664, and a key that changes when it does
     double wantHeight() const { return wantH; }

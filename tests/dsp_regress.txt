@@ -1,8 +1,8 @@
-defaults 0b720fc838980562
-noise-20_reverb-10 8e1ebd6af81dc4bd
-voice_enhance80 914e4ec674f0baf5
-sfx_enhance100 c7f6439fc67c6e20
-thresholds 8bca936474a3717b
-solo_delta 8d5bd6c1efe8870a
-preserve0_100 2e61748eb9c6ef29
-learned_print 7436a54391aeeb18
+defaults 835a0d6e4818acad
+noise-20_reverb-10 49632ddc4bab3a49
+voice_enhance80 dfa90718b6ec9bd2
+sfx_enhance100 a895d49d7fbc6e9a
+thresholds 192cb03ac074e0f3
+solo_delta 84304ace2de66085
+preserve0_100 d908970116f576be
+learned_print a31b96b8dabef46b

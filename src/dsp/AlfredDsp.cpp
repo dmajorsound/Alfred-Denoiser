@@ -45,14 +45,16 @@ namespace
     constexpr int WPS = 4;           // ... every bin is updated on every WPS-th frame (a power of two)
     constexpr int WHN = 32;          // frames of spectrum history kept for it (a power of two, at least WPD+WPK)
     constexpr double ENHMAX = 9;     // Enhance, Voice mode: the most it moves a band at 100 % (dB)
-    constexpr double ENLR = 0.375;   // Enhance, Voice mode: share of a level difference between words it takes back
-    constexpr double ENLMAX = 4;     // ... by at most this many dB up or down at 100 %
+    constexpr double ENLR = 0.5;     // Enhance, Voice mode: share of a level difference between words it takes back
+    constexpr double ENLMAX = 6;     // ... by at most this many dB up or down at 100 %
     constexpr int ENB = 23;          // ... third-octave bands from 80 Hz
     constexpr double PBIAS = 1.5;    // learned print: the average that was measured, times this
     constexpr double RVMAX = 0.97;   // most of a tail the reverb part may claim
     constexpr double RVQ = 0.25;     // reverb model: share of decaying frames in which its estimate may reach the sound
     constexpr double RVLR = 0.004;   // ... how quickly it learns how strongly the room answers (per frame)
     constexpr double RVB0 = 0.02;    // ... the room answer it starts from
+    constexpr double RVLEB = 0.5;    // ... at least this share of the sound 50 ms ago, faded by the decay learned for the band
+    constexpr double ENHDRY = 12;    // Enhance, Voice mode: at 100 % the Reverb part also comes down by this many dB (closer)
     constexpr double PI = 3.141592653589793;
 
     inline double flush(double a)
@@ -235,7 +237,8 @@ void AlfredDsp::enhRebuild()
             else if (bp_ < 3) x = ecs[3] * (bp_ - 2);
             else if (bp_ >= ENB - 1) x = ecs[ENB - 1];
             else { const int i = (int)std::floor(bp_); x = ecs[(size_t)i] + (ecs[(size_t)i + 1] - ecs[(size_t)i]) * (bp_ - i); }
-            enhc[(size_t)k] = flush((efq < 100 ? -12 : efq < 150 ? -12 * ((150 - efq) / 50) : 0) + x);
+            // the low cut sits lower than in SFX mode: a close voice keeps its body (proximity) down to about 110 Hz
+            enhc[(size_t)k] = flush((efq < 70 ? -12 : efq < 110 ? -12 * ((110 - efq) / 40) : 0) + x);
         }
     }
     emode = mode_fx ? 1 : 0;
@@ -577,10 +580,13 @@ void AlfredDsp::frame()
             }
             // the tail in this band is what is left of the tail one frame ago, plus the room's answer to the dry sound
             // of one window ago. It can never be more than the sound that is there.
-            const double xr = kph[(size_t)k] * rvr[(size_t)k] + rvb[(size_t)k] * t[k];
+            double xr = kph[(size_t)k] * rvr[(size_t)k] + rvb[(size_t)k] * t[k];
             // how strongly the room answers is learned while the sound dies away: the estimate may reach the sound
             // itself in only a share of those frames, so sound that ends drier than the room is left alone
             if (ps < pp && ps > 0.001 * pkr[(size_t)k]) rvb[(size_t)k] = flush(std::max(0.0001, std::min(1.0, rvb[(size_t)k] * (xr > ps ? rvdn : rvup))));
+            // and at least what the room's decay leaves of the sound 50 ms ago (a late-reverb estimate of its own: it
+            // catches the tail right after a word, before the model above has learned how strongly the room answers)
+            xr = std::max(xr, RVLEB * kap[(size_t)k] * pd);
             const double r = flush(std::min(xr, ps));
             rvr[(size_t)k] = r; t[k] = flush(ps - r);
             rho[(size_t)k] = flush(std::min(RVMAX, r / (ps + TINY)));
@@ -672,9 +678,12 @@ void AlfredDsp::frame()
         // the neural engine has already taken the voice out of the noise: what arrives here is all voice
         if (nvo) sv = 1;
         const double rh = t[k];
-        const double mv = sv * std::sqrt(1 - rh);
-        const double mr = sv - mv;
-        const double ma = 1 - sv;
+        // the room's share: inside the voice and also outside it - the tail after a word is reverb, not noise, so it
+        // follows the Reverb fader (before 0.53 it went to the Noise part as soon as the voice gate closed)
+        const double rs = 1 - std::sqrt(1 - rh);
+        const double mv = sv * (1 - rs);
+        const double mr = rs;
+        const double ma = (1 - sv) * (1 - rs);
         double xe = std::exp((enhc[(size_t)k] * enh_amt + glev) * 0.1151292546);
         const double g = (gSd ? 1 - (1 - gS) * xe : gS * xe) * mv;
         const double gn = g + gR * mr + gA * ma;
@@ -761,7 +770,8 @@ void AlfredDsp::setup()
     enhz = hz;
     ebi.assign(B, 0); zero(eacc, ENB + 1); zero(elt, ENB); zero(ewid, ENB); zero(ecr, ENB); zero(ecs, ENB);
     // average tone of clean close-miked speech per third-octave band (dB, mean power per Hz, relative to its 200 Hz - 4 kHz mean)
-    ENT = { 0, 0, 0, 2.5, 7.5, 7.5, 6.5, 8.5, 7.5, 5.5, 2.3, -0.5, -3.8, -5.5, -9.3, -11.8, -14.2, -16.2, -19.3, -22.0, -25.0, -28.5, -33.0 };
+    // (close-miked: more body at 160 Hz than a voice at a distance)
+    ENT = { 0, 0, 0, 5.5, 7.5, 7.5, 6.5, 8.5, 7.5, 5.5, 2.3, -0.5, -3.8, -5.5, -9.3, -11.8, -14.2, -16.2, -19.3, -22.0, -25.0, -28.5, -33.0 };
     for (int i = 0; i < nb; ++i)
     {
         int j = (int)std::floor(3 * std::log(std::max(i * hz, 1.0) / 80) * 1.442695041 + 0.5);
@@ -877,6 +887,8 @@ void AlfredDsp::updateParams(const Params& p)
         gA = (so & 2) ? 1 : (so > 0 || p.muteNoise) ? 0 : db2g(p.noiseDb);
         gR = (so & 4) ? 1 : (so > 0 || p.muteReverb) ? 0 : db2g(p.reverbDb);
         gSd = false;
+        // Enhance brings the voice closer: in Voice mode it also takes the room down, up to ENHDRY dB at 100 %
+        if (so == 0 && !p.sfx && !enhByNetwork) gR *= std::exp(-ENHDRY * p.enhance * 0.01 * 0.11512925464970229);
     }
     bpt = p.power ? 1 : 0;
     // with Restore or Sidon chosen the plug-in's network does the enhancing; the classic Enhance steps aside

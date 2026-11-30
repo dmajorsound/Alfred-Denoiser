@@ -271,7 +271,7 @@ void AlfredView::curve(Canvas& c, const double* arr, int col, bool fill, double 
 }
 
 // ============================================================================================ the frame
-void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, const Info& info)
+void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, const Info& info, int layoutHeight)
 {
     const AlfredDsp& dsp = host.dsp();
     auto P = [&](int i) { return host.param(i); };
@@ -300,8 +300,9 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     // the spectrum is folded away by default: a slim bar stands in its place, and the window holds only the controls
     const bool fold = P(pSpectrum) < 0.5;
     const double fix = (adv ? 491 : 327) + (fold ? 14 : 22);
-    usc = std::max(0.5, std::min(gw / 664.0, gh / (fix + (fold ? 0 : 110))));
-    const double shb = fold ? 0 : std::max(110.0, gh / usc - fix);
+    const int layH = layoutHeight > 0 ? layoutHeight : gh;
+    usc = std::max(0.5, std::min(gw / 664.0, layH / (fix + (fold ? 0 : 110))));
+    const double shb = fold ? 0 : std::max(110.0, layH / usc - fix);
     wantH = fix + (fold ? 0 : 240);
     wantK = 1 + (fold ? 1 : 0) + 2 * (adv ? 1 : 0);
     ox = std::floor((gw - 664 * usc) / 2 - 8 * usc);
@@ -906,7 +907,7 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     else if (h == 28) tip = "Voice: keeps the voice, treats everything else as noise. The dot lights on a voice.";
     else if (h == 29) tip = "SFX: keeps any sound and removes only the steady noise.";
     else if (h > 100) tip = "Click to type a value. Enter sets it, Esc leaves it.";
-    else if (h == 60) tip = "Enhance: moves the voice toward a close studio tone. Cuts rumble, boom and dullness.";
+    else if (h == 60) tip = "Enhance: a close studio voice. Evens the tone and the words, and takes the room down (Voice mode).";
     else if (!on) tip = "Bypassed.";
     // Restore and Sidon are not real time: say so in red as long as the restored voice is not what plays
     else if (info.enhOn && P(pEnhance) >= 0.5 && info.enhState != 1) { c.colorRGB(0.94, 0.27, 0.27); tipS = enhWait; tip = tipS.c_str(); }

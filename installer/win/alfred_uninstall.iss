@@ -1,10 +1,10 @@
 ; Alfred uninstaller for Windows (Inno Setup 6): removes Alfred as VST3 and CLAP, with its neural engine and
-; Enhance models. Projects and audio stay untouched. ISCC /DAppVer=0.52 beta /DFileVer=0.52_beta
+; Enhance models. Projects and audio stay untouched. ISCC /DAppVer=0.53 beta /DFileVer=0.53_beta
 #ifndef AppVer
-  #define AppVer "0.52 beta"
+  #define AppVer "0.53 beta"
 #endif
 #ifndef FileVer
-  #define FileVer "0.52_beta"
+  #define FileVer "0.53_beta"
 #endif
 
 [Setup]

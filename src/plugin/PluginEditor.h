@@ -31,6 +31,9 @@ private:
     // window (play cursor, meters) always keeps running.
     void frame_(bool forced);
     double lastFrameAt = 0.0, lastFrameMs = 0.0, lastInputAt = 0.0;
+    // a height asked of the host that it has not given yet (hosts resize plug-in windows when they get to it)
+    int pendingH = 0; double pendingSince = 0.0;
+    bool inPaint = false;
     void updateMouse(const juce::MouseEvent& e);
     int capFromMods(const juce::ModifierKeys& m) const;
 
