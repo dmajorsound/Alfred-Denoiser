@@ -98,28 +98,48 @@ private:
     }
 
     // The background thread: one request for the newest release, read (up to 2 MB), parsed, stored.
+    // Where it comes from, in this order. All three answer in the shape of GitHub's API ("tag_name", "html_url",
+    // "assets"). GitHub's API allows only 60 requests an hour per internet connection (a whole school shares one), so
+    // it is the last resort: the first two are plain files that have no such limit.
     void run() override
     {
-        const juce::URL api(
-            "https://api.github.com/repos/dmajorsound/Alfred-Denoiser/releases?per_page=1"); // newest, betas included
-        int status = 0;
-        const auto opts =
-            juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
-                .withConnectionTimeoutMs(4000)
-                .withExtraHeaders("Accept: application/vnd.github+json\r\nUser-Agent: Alfred/" JucePlugin_VersionString)
-                .withStatusCode(&status);
+        static const char* const sources[] = {
+            "https://dmajorsound.com/software/dl.php?t=alfred&info=release",
+            "https://raw.githubusercontent.com/dmajorsound/Collector/versions/releases/Alfred-Denoiser.json",
+            "https://api.github.com/repos/dmajorsound/Alfred-Denoiser/releases?per_page=1", // newest, betas included
+        };
 
+        int status = 0;
         std::string js;
-        if (auto in = api.createInputStream(opts))
+        for (const char* source : sources)
         {
-            char buf[4096];
-            while (!threadShouldExit() && !in->isExhausted() && js.size() < 2000000)
+            if (threadShouldExit())
+                break;
+
+            status = 0;
+            js.clear();
+            const juce::URL api(source);
+            const auto opts =
+                juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
+                    .withConnectionTimeoutMs(4000)
+                    .withExtraHeaders("Accept: application/vnd.github+json\r\nUser-Agent: Alfred/" JucePlugin_VersionString)
+                    .withStatusCode(&status);
+
+            if (auto in = api.createInputStream(opts))
             {
-                const int n = in->read(buf, (int)sizeof(buf));
-                if (n <= 0)
-                    break;
-                js.append(buf, (size_t)n);
+                char buf[4096];
+                while (!threadShouldExit() && !in->isExhausted() && js.size() < 2000000)
+                {
+                    const int n = in->read(buf, (int)sizeof(buf));
+                    if (n <= 0)
+                        break;
+                    js.append(buf, (size_t)n);
+                }
             }
+
+            if (status == 200 && js.find("\"tag_name\"") != std::string::npos)
+                break; // a release: done
+            status = 0; // this source doesn't answer: the next one
         }
 
         // no answer, an error, or nothing newer: done
