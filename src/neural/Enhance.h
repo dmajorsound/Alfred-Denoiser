@@ -7,8 +7,9 @@
 // window is worked out on the spot. During playback a window passes unchanged the first time and is worked
 // out in the background; the next time the same passage plays, the prepared window is used.
 //
-// The audio is cut into windows that advance by kHop and overlap by kFade. Every sample comes out exactly
-// kLatency samples after it went in, whatever the host's block size is.
+// The audio is cut into windows that advance by 4 s and overlap by 1 s. Every sample comes out exactly 5 s after it
+// went in, whatever the host's block size is. The stage works at the session's sample rate; only the networks see
+// 48 kHz (see RateBridge.h): a window is converted for them and their result converted back.
 
 #pragma once
 
@@ -71,14 +72,16 @@ private:
 class EnhanceStage
 {
 public:
-    // windows advance by 4 s and overlap by 1 s; the delay is one window plus its overlap (5 s)
+    // windows advance by 4 s and overlap by 1 s; the delay is one window plus its overlap (5 s). In samples at
+    // 48 kHz; at another rate see latency().
     static constexpr int kHop = 4 * 48000, kFade = 48000, kLatency = kHop + kFade;
 
     EnhanceStage();
     ~EnhanceStage();
 
-    void prepare(int numChannels, int maxBlock);
-    void reset(); // playback starts: forget the audio, keep the prepared windows
+    void prepare(int numChannels, int maxBlock, double sampleRate = 48000.0);
+    int latency() const { return latN; } // the delay in samples at the session's rate
+    void reset();                        // playback starts: forget the audio, keep the prepared windows
 
     // The windows sit on a fixed grid of the timeline, so the same passage is always cut the same way and a
     // window that was worked out once is found again. Call after reset() and whenever the play position jumps.
@@ -92,7 +95,7 @@ public:
     void process(double* const* voice, const double* const* rest, int n, int model, double amount, bool offline);
 
     // for the interface and the tests
-    double secondsEnhanced() const { return (double)enhanced.load() / 48000.0; }
+    double secondsEnhanced() const { return (double)enhanced.load() / rate; }
     int waiting() const { return pendingJobs.load(); } // windows still to be worked out
     int hearing() const { return lastState.load(); }   // 0 nothing yet, 1 restored voice, 2 unchanged voice
 
@@ -102,8 +105,12 @@ private:
     {
         unsigned long long key = 0;
         int model = 0, past = 0;
+        double rate = 48000.0; // the session's rate when the window was cut
         std::vector<float> win;
     };
+
+    // one window through a network, converted to 48 kHz and back when the session runs at another rate
+    static void runModel(EnhanceModels& m, int model, const float* x, int n, float* out, double windowRate);
 
     void chunk(bool everything); // a window is complete: look it up, or work it out, and join it to the output
     bool lookup(unsigned long long key, float* out, int n, bool wait); // a prepared window (wait: until it is done)
@@ -112,6 +119,14 @@ private:
 
     std::shared_ptr<EnhanceModels> models;
     int nch = 1;
+
+    // ---- sizes at the session's rate (set by prepare; the values here are those at 48 kHz)
+    double rate = 48000.0;
+    int hopN = kHop, fadeN = kFade, latN = kLatency;  // window advance, overlap, delay
+    int pastRestoreN = 5 * 48000, pastSidonN = 48000; // context in front of a window
+    int capN = 5 * 48000 + 2 * (kHop + kFade);        // the longest window with its context
+    int queueN = 3 * kLatency;                        // the output queue
+    int sidonJoinN = 960;                             // Sidon's short change-over between windows (20 ms)
 
     // ---- the window being collected
     // hist: [past][samples whose restored version has not left yet]

@@ -16,10 +16,10 @@ on:
         default: ""
 
 env:
-  VERSION: "0.53 beta"        # shown in the installers
-  FILEVER: "0.53_beta"        # used in the file names
-  PKGVER: "0.53.0"
-  DMGVER: "0.53-beta"
+  VERSION: "0.54 beta"        # shown in the installers
+  FILEVER: "0.54_beta"        # used in the file names
+  PKGVER: "0.54.0"
+  DMGVER: "0.54-beta"
   ORTVER: "1.22.0"            # ONNX Runtime (taken from its official Python package) that runs the neural voice engine            # numeric version for the macOS package receipts
 
 jobs:
@@ -36,6 +36,12 @@ jobs:
           g++ -std=c++17 -O2 -ffp-contract=off -DWDL_FFT_REALSIZE=8 tests/dsp_regress.cpp src/dsp/AlfredDsp.cpp fft.o -o dsp_regress
           ./dsp_regress | tee got.txt
           diff tests/dsp_regress.txt got.txt
+      - name: Sample-rate bridge for the networks
+        # the conversion to and from 48 kHz at every common rate: bit-exact when nothing changes, aligned to
+        # better than -80 dB when everything does, independent of the block size
+        run: |
+          g++ -std=c++17 -O2 tests/ratetest.cpp -o ratetest
+          ./ratetest
 
   macos:
     name: macOS (Apple Silicon + Intel)

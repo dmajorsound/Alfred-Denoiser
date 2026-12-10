@@ -11,6 +11,7 @@
 #include "AlfredView.h"
 
 #include "../dsp/AlfredDsp.h"
+#include "Presets.h"
 
 #include <algorithm>
 #include <chrono>
@@ -545,6 +546,7 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     //   20 power   21 Adaptive   22 the ear (noise print)   23 / 24 Basic / Expert tab   26 reset
     //   27 theme   28 / 29 Voice / SFX   30 spectrum   31 Analyzer   32 spectrum bar   33 Neural
     //   34 update note   35 Enhance model   36 help   37..39 inside the help panel   99 outside it
+    //   42 preset button   70..79 the entries of the preset menu   98 outside it
     //   40, 41, 50..54, 60, 61  the Expert faders (see AlfredView.h), 100 + id their values
     hover = 0;
     const bool on = P(pPower) >= 0.5;
@@ -724,6 +726,17 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     if (info.enhInstalled > 0 && in(ebx, nby, ebw, nbh))
         hover = 35;
 
+    // the preset button, left of the Enhance and Neural buttons; its menu opens below it
+    const double pbw = std::floor(176 * usc), pbx = (info.enhInstalled > 0 ? ebx
+                                                     : info.neural > 0     ? nbx
+                                                                           : sx + sw - std::floor(4 * usc)) -
+                                                    pbw - std::floor(6 * usc);
+    if (in(pbx, nby, pbw, nbh))
+        hover = 42;
+    const double pmw = std::max(pbw, std::floor(196 * usc)), pmr = std::floor(20 * usc), pmp = std::floor(6 * usc),
+                 pmx = pbx, pmy = nby + nbh + std::floor(4 * usc), pmh = pmr * AlfredPresets::kCount + 2 * pmp;
+    const int presetNow = AlfredPresets::current(P);
+
     // the update note is drawn with the footer, further down; its place is known from the frame before
     if (info.update && upW > 0 && in(upX, upY, upW, upH))
         hover = 34;
@@ -774,6 +787,21 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
                       : fmt("Not real time: play a passage once to prepare %s, again to hear it. Renders include it.",
                             enhName.c_str());
         enhHear = enhName + " preview: you hear the restored voice.";
+    }
+
+    // the preset button: the preset the values are now (or Custom), and a small arrow for its menu
+    {
+        const std::string name = presetNow >= 0 ? AlfredPresets::kList[presetNow].name : "Custom";
+        std::string label = "Preset: " + name;
+        double tw = 0, th = 0;
+        c.measure(label, tw, th);
+        if (tw > pbw - 30 * usc)
+            label = name;
+        const bool hot = hover == 42 || presets;
+        button(c, pbx, nby, pbw, nbh, false, hot, label);
+        const double ax = pbx + pbw - std::floor(12 * usc), ay = nby + nbh * 0.5;
+        c.color(hot ? cTEXT : cMUTED);
+        c.triangle(ax - 3 * usc, ay - 1.5 * usc, ax + 3 * usc, ay - 1.5 * usc, ax, ay + 2 * usc);
     }
 
     // ---- spectrum (only when it is open)
@@ -1210,6 +1238,46 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
         }
     }
 
+    // the preset menu (drawn last, on top): while it is open only its entries react; Esc or a click outside closes it
+    if (presets && !help)
+    {
+        hover = 98;
+        if (in(pmx, pmy, pmw, pmh))
+        {
+            const int row = (int)std::floor((my - pmy - pmp) / pmr);
+            hover = row >= 0 && row < AlfredPresets::kCount ? 70 + row : 97;
+        }
+
+        while (!input.keys.empty())
+        {
+            if (input.keys.front() == 27)
+                presets = false;
+            input.keys.pop_front();
+        }
+
+        if (press)
+        {
+            if (hover >= 70 && hover < 70 + AlfredPresets::kCount)
+            {
+                // the preset's sound, in one change for the host's undo
+                const int p = hover - 70;
+                uint64_t mask = 0;
+                for (const auto& v : AlfredPresets::kSound)
+                {
+                    setP(v.index, AlfredPresets::valueOf(p, v.index));
+                    mask |= (uint64_t)1 << (v.index - 1);
+                }
+                enhAuto = false;
+                host.touch(mask, false);
+                host.touch(mask, true);
+                presets = false;
+            }
+            else if (hover != 97)
+                presets = false;
+            press = false;
+        }
+    }
+
     // ---- mouse and keyboard
     // Everything above only drew and found the control under the mouse. Here the input acts on it.
 
@@ -1364,6 +1432,8 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
         }
         else if (hover == 36)
             help = true;
+        else if (hover == 42)
+            presets = true;
         else if (hover == 34)
             host.updateClick();
         else if (hover == 35)
@@ -1580,6 +1650,24 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     }
     else if (h == 36)
         tip = "Help: what the controls do, and a link to the manual.";
+    else if (h == 42)
+        tip = "Presets: starting points for typical recordings. They set the sound; the noise print stays.";
+    else if (h >= 70 && h < 70 + AlfredPresets::kCount)
+    {
+        static const char* notes[AlfredPresets::kCount] = {
+            "Default: every part as it is recorded.",
+            "Light cleanup: takes the steady noise down a little.",
+            "Exterior: takes traffic and wind noise down, keeps consonants and hits.",
+            "Hum and air conditioning: takes steady tones and hiss down.",
+            "Dry the room: takes the reverb down, the noise a little.",
+            "Voice-over and ADR: less noise and room, a closer studio voice.",
+            "Field recording (SFX mode): any sound stays, the steady noise goes down.",
+            "Room tone: only the steady noise remains, to fill gaps in the background."
+        };
+        tip = notes[h - 70];
+    }
+    else if (h == 97 || h == 98)
+        tip = "Esc or a click outside closes the presets.";
     else if (h == 37)
         tip = "Opens the manual on dmajorsound.com in your browser.";
     else if (h == 38 || h == 39 || h == 99)
@@ -1592,7 +1680,7 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
                 ? "Restore: studio voice. Not real time: play a passage twice to hear it. Renders include it."
                 : "Sidon: voice built anew, slow. Not real time: play a passage twice to hear it. Renders include it.";
     else if (h == 33)
-        tip = info.neural == 2 ? "Neural voice engine: not available (needs 48 kHz and its installed files)."
+        tip = info.neural == 2 ? "Neural voice engine: not available (its files are not installed)."
               : sfx            ? "Neural voice engine: works in Voice mode only."
               : P(pEngine) >= 0.5
                   ? "Neural voice engine (DeepFilterNet3) is on: more CPU, 40 ms more delay. Click for the classic "
@@ -1683,5 +1771,36 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
         c.font(7);
         button(c, hbx, hby, hbw, hbh, true, hover == 37, "Read manual");
         button(c, hcx, hby, hcw, hbh, false, hover == 38, "Close");
+    }
+
+    // ---- preset menu, below its button, on top of everything
+    if (presets && !help)
+    {
+        c.color(cSURF);
+        rrect(c, pmx, pmy, pmw, pmh, 6 * usc, true);
+        c.color(cBORD);
+        rrect(c, pmx, pmy, pmw, pmh, 6 * usc, false);
+        c.font(3);
+        for (int p = 0; p < AlfredPresets::kCount; ++p)
+        {
+            const double ry = pmy + pmp + p * pmr;
+            if (hover == 70 + p)
+            {
+                c.color(cACTO, 0.16);
+                c.rect(pmx + std::floor(3 * usc), ry, pmw - std::floor(6 * usc), pmr);
+            }
+            // the preset the values are now: in the accent color, with a dot in front
+            if (p == presetNow)
+            {
+                c.color(cACTO);
+                c.circle(pmx + 12 * usc, ry + pmr * 0.5, 2.5 * usc, true);
+            }
+            c.color(p == presetNow ? cACTO : hover == 70 + p ? cTEXT : cMUTED);
+            double tw = 0, th = 0;
+            c.measure(AlfredPresets::kList[p].name, tw, th);
+            c.x = pmx + 22 * usc;
+            c.y = std::floor(ry + (pmr - th) / 2);
+            c.text(AlfredPresets::kList[p].name);
+        }
     }
 }

@@ -2,6 +2,7 @@
 
 #include "PluginProcessor.h"
 #include "PluginEditor.h"
+#include "../ui/Presets.h"
 
 namespace
 {
@@ -174,10 +175,10 @@ void AlfredProcessor::loadNeural()
     }
 }
 
-// The Enhance network that is armed: chosen in the interface, installed, and the session at 48 kHz.
+// The Enhance network that is armed: chosen in the interface and installed.
 int AlfredProcessor::enhModel() const
 {
-    if (enhModels == nullptr || std::abs(srate - 48000.0) >= 1.0)
+    if (enhModels == nullptr)
         return 0;
     const int m = (int)(values[25] + 0.5);
     return (m == EnhanceModels::kRestore || m == EnhanceModels::kSidon) && enhModels->installed(m) ? m : 0;
@@ -234,11 +235,15 @@ void AlfredProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         dsp.prepare(srate);
     }
 
-    // the neural voice engine and its block buffers
+    // the neural voice engine (converted to and from 48 kHz at other rates) and its block buffers
     if (neural)
     {
         if (!front)
-            front = std::make_unique<VoiceFront<DfnVoice>>(*neural);
+        {
+            atRate = std::make_unique<VoiceAtRate<DfnVoice>>(*neural);
+            front = std::make_unique<VoiceFront<VoiceAtRate<DfnVoice>>>(*atRate);
+        }
+        atRate->setRate(sampleRate);
         front->prepare(sampleRate, juce::jmin(2, juce::jmax(1, getTotalNumInputChannels())), samplesPerBlock);
         for (int c = 0; c < 2; ++c)
         {
@@ -249,7 +254,7 @@ void AlfredProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 
     // Enhance and its block buffers
     const int nchs = juce::jmin(2, juce::jmax(1, getTotalNumInputChannels()));
-    enh.prepare(nchs, samplesPerBlock);
+    enh.prepare(nchs, samplesPerBlock, sampleRate);
     const size_t ecap = (size_t)juce::jmax(4096, front ? front->capacity() : 0);
     for (int c = 0; c < 2; ++c)
     {
@@ -448,16 +453,15 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
     }
 
     // ---- which engines run in this block, and what the interface shows about them
-    const bool neuralUsable = neural != nullptr && std::abs(srate - 48000.0) < 1.0;
+    const bool neuralUsable = neural != nullptr;
     extNeural = neuralUsable ? 1 : 2;
     // when the neural engine delivers the voice, the classic engine must not look for noise in it a second time
     const bool neuralOn =
         neural != nullptr && front != nullptr && neuralUsable && powerNow && values[20] < 0.5 && values[24] >= 0.5;
     const int em = enhModel();
-    extEnh = enhModels == nullptr || std::abs(srate - 48000.0) >= 1.0
-                 ? 0
-                 : (enhModels->installed(EnhanceModels::kRestore) ? 1 : 0) +
-                       (enhModels->installed(EnhanceModels::kSidon) ? 2 : 0);
+    extEnh = enhModels == nullptr ? 0
+                                  : (enhModels->installed(EnhanceModels::kRestore) ? 1 : 0) +
+                                        (enhModels->installed(EnhanceModels::kSidon) ? 2 : 0);
     extEnhOn = em != 0; // the classic engine's own Enhance steps aside
     dsp.block(engineParams(!bypassed), playing, em != 0, neuralOn);
 
@@ -509,7 +513,7 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
         // ---- with the neural voice engine in front: the network's voice goes through the classic engine, and what
         // the network took away comes back at the level of the Noise fader
         double levelHi, levelLo;
-        VoiceFront<DfnVoice>::levels(dsp.noiseGain(), (int)(values[19] + 0.5), powerNow, levelHi, levelLo);
+        VoiceFront<VoiceAtRate<DfnVoice>>::levels(dsp.noiseGain(), (int)(values[19] + 0.5), powerNow, levelHi, levelLo);
         const int cap = front->capacity();
 
         for (int start = 0; start < n; start += cap)
@@ -589,6 +593,51 @@ void AlfredProcessor::processBlockBypassed(juce::AudioBuffer<float>& b, juce::Mi
 void AlfredProcessor::processBlockBypassed(juce::AudioBuffer<double>& b, juce::MidiBuffer&)
 {
     process(b, true);
+}
+
+// =====================================================================================================================
+// Factory presets (the host's program list)
+// =====================================================================================================================
+
+int AlfredProcessor::getNumPrograms()
+{
+    return AlfredPresets::kCount + 1; // the presets, and "Custom"
+}
+
+// The preset the values are now, or "Custom" (the last entry).
+int AlfredProcessor::getCurrentProgram()
+{
+    const int p = AlfredPresets::current([this](int i) { return param(i); });
+    return p >= 0 ? p : AlfredPresets::kCount;
+}
+
+const juce::String AlfredProcessor::getProgramName(int index)
+{
+    return index >= 0 && index < AlfredPresets::kCount ? juce::String(AlfredPresets::kList[index].name)
+                                                       : juce::String("Custom");
+}
+
+// Sets the sound of a preset, as the preset menu in the window does, and tells the host the new values.
+// "Custom", or the preset that is already set, changes nothing.
+void AlfredProcessor::setCurrentProgram(int index)
+{
+    if (index < 0 || index >= AlfredPresets::kCount || index == getCurrentProgram())
+        return;
+
+    std::vector<int> touched;
+    {
+        const juce::SpinLock::ScopedLockType lock(stateLock);
+        for (const auto& v : AlfredPresets::kSound)
+            for (int i = 0; i < kNumParams; ++i)
+                if (kParams[i].index == v.index)
+                {
+                    values[v.index] = AlfredPresets::valueOf(index, v.index);
+                    lastParam[(size_t)i] = (float)toNorm(i, values[v.index]);
+                    touched.push_back(i);
+                }
+    }
+    for (int i : touched)
+        params[(size_t)i]->setValueNotifyingHost(lastParam[(size_t)i]);
 }
 
 // =====================================================================================================================

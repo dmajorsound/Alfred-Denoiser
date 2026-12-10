@@ -10,11 +10,11 @@ Built as VST3, AU (macOS) and CLAP.
 | Path | What it is |
 |---|---|
 | `src/dsp/` | The sound engine (`AlfredDsp`): Signal / Noise / Reverb split, noise print, room filter, Enhance. |
-| `src/ui/` | The interface (`AlfredView`), drawn each frame on a small painter (`Canvas`). |
+| `src/ui/` | The interface (`AlfredView`), drawn each frame on a small painter (`Canvas`), and the factory presets (`Presets.h`). |
 | `src/plugin/` | JUCE plug-in: parameters, latency, project state, the window, update from GitHub. |
-| `src/neural/` | Neural voice engine (DeepFilterNet3 in C++) in front of the sound engine, and Enhance with Restore / Sidon (ONNX Runtime) behind it. 48 kHz. |
+| `src/neural/` | Neural voice engine (DeepFilterNet3 in C++) in front of the sound engine, and Enhance with Restore / Sidon (ONNX Runtime) behind it. The networks work at 48 kHz; `RateBridge.h` converts for them at any other session rate. |
 | `src/core/` | FFT from WDL. |
-| `tests/` | `dsp_regress` (checksums of the sound engine, run by every GitHub build), `dsptest` (renders files), `gfxtest` (draws the interface headless), neural and update tests. |
+| `tests/` | `dsp_regress` (checksums of the sound engine, run by every GitHub build), `dsptest` (renders files), `gfxtest` (draws the interface headless), `ratetest` (the 48 kHz conversion for the networks, run by every GitHub build), neural and update tests. |
 
 The sound engine's arithmetic is kept exactly as it is: a change that alters a render shows up as a changed
 checksum in `tests/dsp_regress.txt`. Commit, and GitHub builds the plug-ins and installers for macOS and Windows

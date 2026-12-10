@@ -10,6 +10,7 @@
 // loads and works without it (Enhance then offers only Classic).
 
 #include "Enhance.h"
+#include "RateBridge.h"
 
 #include "ort/onnxruntime_c_api.h"
 
@@ -645,12 +646,9 @@ void EnhanceModels::sidon(const float* in, int n, float* out)
 
 namespace
 {
-    // audio before a window that the network hears too (it needs context), but whose result is thrown away
-    const int kPastRestore = 5 * 48000, kPastSidon = 48000;
-
-    // buffer sizes: the longest window with its context, and the output queue
-    const int kCap = kPastRestore + 2 * (EnhanceStage::kHop + EnhanceStage::kFade);
-    const int kQueue = 3 * EnhanceStage::kLatency;
+    // audio before a window that the network hears too (it needs context), but whose result is thrown away, in
+    // seconds (5 s for Restore, 1 s for Sidon)
+    const int kPastRestoreSec = 5, kPastSidonSec = 1;
 
     // at most 150 worked-out windows (10 minutes of audio) and 256 waiting jobs
     const size_t kMaxCache = 150, kMaxJobs = 256;
@@ -694,21 +692,32 @@ void EnhanceStage::setModels(std::shared_ptr<EnhanceModels> m)
     models = std::move(m);
 }
 
-// Buffers for 1 or 2 channels (the block size does not matter), and the background thread on first use.
-void EnhanceStage::prepare(int numChannels, int)
+// Buffers for 1 or 2 channels at the session's rate (the block size does not matter), and the background thread on
+// first use. The windows keep their length in seconds at every rate; at 48 kHz the sizes are the class constants.
+void EnhanceStage::prepare(int numChannels, int, double sampleRate)
 {
     nch = numChannels < 1 ? 1 : (numChannels > 2 ? 2 : numChannels);
-    hist.assign((size_t)kCap, 0.0f);
-    tail.assign((size_t)kFade, 0.0f);
-    winOut.assign((size_t)kCap, 0.0f);
-    y.assign((size_t)kCap, 0.0f);
-    outQ.assign((size_t)kQueue, 0.0f);
+    rate = std::floor(sampleRate + 0.5) > 0.0 ? std::floor(sampleRate + 0.5) : 48000.0;
+    const int sec = (int)rate;
+    hopN = 4 * sec;
+    fadeN = sec;
+    latN = hopN + fadeN;
+    pastRestoreN = kPastRestoreSec * sec;
+    pastSidonN = kPastSidonSec * sec;
+    capN = pastRestoreN + 2 * (hopN + fadeN);
+    queueN = 3 * latN;
+    sidonJoinN = (int)std::floor(0.020 * rate + 0.5); // 20 ms (960 samples at 48 kHz)
+    hist.assign((size_t)capN, 0.0f);
+    tail.assign((size_t)fadeN, 0.0f);
+    winOut.assign((size_t)capN, 0.0f);
+    y.assign((size_t)capN, 0.0f);
+    outQ.assign((size_t)queueN, 0.0f);
     for (int c = 0; c < 2; ++c)
     {
-        dV[c].assign((size_t)kLatency, 0.0f);
-        dR[c].assign((size_t)kLatency, 0.0f);
+        dV[c].assign((size_t)latN, 0.0f);
+        dR[c].assign((size_t)latN, 0.0f);
     }
-    dM.assign((size_t)kLatency, 0.0f);
+    dM.assign((size_t)latN, 0.0f);
 
     if (!thread.joinable())
         thread = std::thread([this] { worker(); });
@@ -721,7 +730,7 @@ void EnhanceStage::reset()
     histFill = 0;
     since = 0;
     first = true;
-    hop0 = kHop;
+    hop0 = hopN;
     age = 0;
     tailDry = true;
     qRead = 0;
@@ -746,11 +755,11 @@ void EnhanceStage::align(long long pos)
     since = 0;
     first = true;
 
-    // the first window is shortened so the following ones start on multiples of kHop
-    long long m = pos % kHop;
+    // the first window is shortened so the following ones start on multiples of hopN
+    long long m = pos % hopN;
     if (m < 0)
-        m += kHop;
-    hop0 = kHop - (int)m;
+        m += hopN;
+    hop0 = hopN - (int)m;
 }
 
 // Copies a worked-out window to out. wait = false (playback) never blocks the audio thread: if the background
@@ -783,6 +792,34 @@ void EnhanceStage::store(unsigned long long key, const float* v, int n)
     }
 }
 
+// One window through a network. The networks work at 48 kHz: at any other rate the window is converted to 48 kHz
+// and the result back (both centered, so nothing shifts in time). At 48 kHz the window goes straight in.
+void EnhanceStage::runModel(EnhanceModels& m, int model, const float* x, int n, float* out, double windowRate)
+{
+    const bool native = std::abs(windowRate - 48000.0) < 0.5;
+    std::vector<float> in48, out48;
+    const float* src = x;
+    float* dst = out;
+    int len = n;
+    if (!native)
+    {
+        len = resampledLength(n, windowRate, 48000.0);
+        in48.resize((size_t)len);
+        out48.assign((size_t)len, 0.0f);
+        resampleBlock(x, n, windowRate, in48.data(), len, 48000.0);
+        src = in48.data();
+        dst = out48.data();
+    }
+
+    if (model == EnhanceModels::kRestore)
+        m.restore(src, len, dst);
+    else
+        m.sidon(src, len, dst);
+
+    if (!native)
+        resampleBlock(out48.data(), len, 48000.0, out, n, windowRate);
+}
+
 // The background thread: takes the newest job, runs it without the lock, and stores the result (without the
 // context part in front).
 void EnhanceStage::worker()
@@ -805,10 +842,7 @@ void EnhanceStage::worker()
         if (m && m->load(j.model, error))
         {
             out.assign(j.win.size(), 0.0f);
-            if (j.model == EnhanceModels::kRestore)
-                m->restore(j.win.data(), (int)j.win.size(), out.data());
-            else
-                m->sidon(j.win.data(), (int)j.win.size(), out.data());
+            runModel(*m, j.model, j.win.data(), (int)j.win.size(), out.data(), j.rate);
             ok = true;
         }
 
@@ -821,14 +855,14 @@ void EnhanceStage::worker()
 }
 
 // Work out the restored voice for the samples that have not left yet.
-// everything = false: a regular window; its last kFade samples stay, they overlap with the next window.
+// everything = false: a regular window; its last fadeN samples stay, they overlap with the next window.
 // everything = true: the timeline jumps; all of it leaves and the next window starts afresh.
 void EnhanceStage::chunk(bool everything)
 {
     // the window: everything in hist; pending: the part whose result is still to leave (the new samples, plus the
     // overlap with the window before); past: the context in front of it
     const int n = histFill;
-    const int pending = first ? since : since + kFade;
+    const int pending = first ? since : since + fadeN;
     if (pending <= 0 || n < pending)
     {
         histFill = 0;
@@ -854,10 +888,7 @@ void EnhanceStage::chunk(bool everything)
             std::string error;
             if (models->load(model, error))
             {
-                if (model == EnhanceModels::kRestore)
-                    models->restore(x, n, winOut.data());
-                else
-                    models->sidon(x, n, winOut.data());
+                runModel(*models, model, x, n, winOut.data(), rate);
                 std::memcpy(y.data(), winOut.data() + past, sizeof(float) * (size_t)pending);
                 const std::lock_guard<std::mutex> g(lock);
                 store(key, y.data(), pending);
@@ -873,6 +904,7 @@ void EnhanceStage::chunk(bool everything)
                 j.key = key;
                 j.model = model;
                 j.past = past;
+                j.rate = rate;
                 j.win.assign(x, x + n);
                 jobs.push_back(std::move(j));
                 queued.insert(key);
@@ -892,9 +924,9 @@ void EnhanceStage::chunk(bool everything)
     // Join with the overlap of the window before (a raised-cosine crossfade). Two unchanged windows need no join.
     if (!first && !(tailDry && !restored))
     {
-        const int L = model == EnhanceModels::kSidon ? 960 : kFade;
+        const int L = model == EnhanceModels::kSidon ? sidonJoinN : fadeN;
         int at = 0;
-        if (L < kFade)
+        if (L < fadeN)
         {
             // Sidon builds each window's voice anew, so two windows do not agree in phase: change over within
             // 20 ms at the quietest place of the overlap
@@ -903,7 +935,7 @@ void EnhanceStage::chunk(bool everything)
             for (int i = 0; i < L; ++i)
                 e += (double)src[i] * src[i];
             double best = e;
-            for (int i = 1; i + L <= kFade; ++i)
+            for (int i = 1; i + L <= fadeN; ++i)
             {
                 e += (double)src[i + L - 1] * src[i + L - 1] - (double)src[i - 1] * src[i - 1];
                 if (e < best)
@@ -914,7 +946,7 @@ void EnhanceStage::chunk(bool everything)
             }
         }
 
-        for (int i = 0; i < kFade; ++i)
+        for (int i = 0; i < fadeN; ++i)
         {
             const float f = i < at        ? 0.0f
                             : i >= at + L ? 1.0f
@@ -924,10 +956,10 @@ void EnhanceStage::chunk(bool everything)
     }
 
     // into the output queue: all of it, or all but the overlap (that waits for the next window)
-    const int leave = everything ? pending : pending - kFade;
-    for (int i = 0; i < leave && qFill < kQueue; ++i)
+    const int leave = everything ? pending : pending - fadeN;
+    for (int i = 0; i < leave && qFill < queueN; ++i)
     {
-        outQ[(size_t)((qRead + qFill) % kQueue)] = y[(size_t)i];
+        outQ[(size_t)((qRead + qFill) % queueN)] = y[(size_t)i];
         ++qFill;
     }
     if (restored)
@@ -942,9 +974,9 @@ void EnhanceStage::chunk(bool everything)
     }
 
     // keep the overlap for the join, and the end of this window as context for the next one
-    std::memcpy(tail.data(), y.data() + leave, sizeof(float) * (size_t)kFade);
+    std::memcpy(tail.data(), y.data() + leave, sizeof(float) * (size_t)fadeN);
     tailDry = !restored;
-    const int keep = std::min(n, (model == EnhanceModels::kSidon ? kPastSidon : kPastRestore) + kFade);
+    const int keep = std::min(n, (model == EnhanceModels::kSidon ? pastSidonN : pastRestoreN) + fadeN);
     if (keep < n)
         std::memmove(hist.data(), hist.data() + (n - keep), sizeof(float) * (size_t)keep);
     histFill = keep;
@@ -952,7 +984,7 @@ void EnhanceStage::chunk(bool everything)
     first = false;
 }
 
-// Sample by sample: the voice and the rest go into delay lines of kLatency samples; the restored voice comes out of
+// Sample by sample: the voice and the rest go into delay lines of latN samples; the restored voice comes out of
 // the queue at the same delay and is added as a difference (restored minus original), so amount crossfades between
 // them without a phase change. Sidon is all or nothing: its voice is built anew and would not blend.
 void EnhanceStage::process(double* const* voice, const double* const* rest, int n, int model, double amount,
@@ -960,7 +992,7 @@ void EnhanceStage::process(double* const* voice, const double* const* rest, int 
 {
     const double target =
         model == EnhanceModels::kSidon ? (amount > 0.001 ? 1.0 : 0.0) : std::max(0.0, std::min(1.0, amount));
-    const double k = 1.0 - std::exp(-1.0 / (0.010 * 48000.0)); // amount glides over 10 ms
+    const double k = 1.0 - std::exp(-1.0 / (0.010 * rate)); // amount glides over 10 ms
 
     curModel = model;
     curOffline = offline;
@@ -970,12 +1002,12 @@ void EnhanceStage::process(double* const* voice, const double* const* rest, int 
 
     for (int i = 0; i < n; ++i)
     {
-        // what leaves now went in kLatency samples ago
+        // what leaves now went in latN samples ago
         double diff = 0.0;
-        if (age >= kLatency && qFill > 0)
+        if (age >= latN && qFill > 0)
         {
             diff = (double)outQ[(size_t)qRead] - (double)dM[(size_t)dPos];
-            qRead = qRead + 1 == kQueue ? 0 : qRead + 1;
+            qRead = qRead + 1 == queueN ? 0 : qRead + 1;
             --qFill;
         }
 
@@ -995,13 +1027,13 @@ void EnhanceStage::process(double* const* voice, const double* const* rest, int 
             dR[c][(size_t)dPos] = rest ? (float)rest[c][i] : 0.0f;
             voice[c][i] = vOld + rOld + mix * diff;
         }
-        dPos = dPos + 1 == kLatency ? 0 : dPos + 1;
+        dPos = dPos + 1 == latN ? 0 : dPos + 1;
 
         // collect the window; a full one is worked out
         hist[(size_t)histFill++] = mono;
         ++since;
         ++age;
-        if (since == (first ? hop0 + kFade : kHop))
+        if (since == (first ? hop0 + fadeN : hopN))
             chunk(false);
     }
 }

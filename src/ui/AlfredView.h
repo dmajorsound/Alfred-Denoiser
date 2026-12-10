@@ -78,7 +78,7 @@ public:
     struct Info
     {
         int neural = 0;          // neural engine: 0 not built in, 1 ready, 2 not available right now
-        int enhInstalled = 0;    // Enhance networks: 1 Restore, 2 Sidon, 3 both, 0 none (or not at 48 kHz)
+        int enhInstalled = 0;    // Enhance networks: 1 Restore, 2 Sidon, 3 both, 0 none
         bool enhOn = false;      // a network is running
         bool enhLoading = false; // a network is still loading
         int enhPending = 0;      // windows still to prepare
@@ -196,6 +196,7 @@ private:
 
     // ---- other state
     bool help = false;             // the help overlay is open
+    bool presets = false;          // the preset menu is open
     bool enhAuto = false;          // Enhance was set to 100 % by choosing a network, so Classic sets it back to 0
     double meter[3] = { 0, 0, 0 }; // the meters' falling levels
 

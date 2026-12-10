@@ -2,10 +2,13 @@
 // fronttest <onnxruntime library> <deepfilternet3_48k.bin> <in.f32 mono> <out.f32> [name=value ...]
 // The ONNX Runtime library is only used for Enhance with Restore / Sidon (env ALFRED_ENH_DIR = folder of the models).
 //   names: pN=value (parameter N, numbered as the host knows them), e.g. p2=-21 p19=2
+// env ALFRED_RATE: the sample rate of in.f32 and out.f32 (default 48000); the network is converted to and from
+// 48 kHz as in the plug-in (RateBridge.h).
 
 #include "../src/dsp/AlfredDsp.h"
 #include "../src/neural/VoiceFront.h"
 #include "../src/neural/Enhance.h"
+#include "../src/neural/RateBridge.h"
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -48,7 +51,8 @@ int run(Engine& nv, int argc, char** argv)
         p.preserve = s[21];
         return p;
     };
-    fx.prepare(48000.0);
+    const double rate = std::getenv("ALFRED_RATE") ? std::atof(std::getenv("ALFRED_RATE")) : 48000.0;
+    fx.prepare(rate);
     FILE* f = std::fopen(argv[3], "rb");
     std::vector<float> x;
     float buf[4096];
@@ -67,7 +71,8 @@ int run(Engine& nv, int argc, char** argv)
             passes = std::atoi(argv[i] + 7);
     }
     const int n = (int)x.size(), cap = 4096;
-    front.prepare(48000.0, 1, cap);
+    nv.setRate(rate);
+    front.prepare(rate, 1, cap);
     std::vector<float> out((size_t)n);
     std::vector<double> core((size_t)cap);
     const int sizes[6] = { 64, 1024, 333, 2048, 7, 480 };
@@ -80,7 +85,7 @@ int run(Engine& nv, int argc, char** argv)
     {
         em = EnhanceModels::get(argv[1], dir);
         enh.setModels(em);
-        enh.prepare(1, 4096);
+        enh.prepare(1, 4096, rate);
     }
     const bool enhOffline = std::getenv("ALFRED_ENH_PLAYBACK") == nullptr;
     const long long startPos = std::getenv("ALFRED_POS") ? std::atoll(std::getenv("ALFRED_POS")) : 0;
@@ -150,7 +155,7 @@ int run(Engine& nv, int argc, char** argv)
         if (em)
             std::this_thread::sleep_for(std::chrono::milliseconds(300));
     }
-    std::fprintf(stderr, "latency %d\n", fx.latency() + Engine::kLatency);
+    std::fprintf(stderr, "latency %d\n", fx.latency() + nv.latency());
     FILE* o = std::fopen(argv[4], "wb");
     std::fwrite(out.data(), 4, out.size(), o);
     std::fclose(o);
@@ -168,6 +173,7 @@ int main(int argc, char** argv)
         std::fprintf(stderr, "load failed: %s\n", err.c_str());
         return 2;
     }
-    DfnVoice nv(m);
+    DfnVoice dfn(m);
+    VoiceAtRate<DfnVoice> nv(dfn);
     return run(nv, argc, argv);
 }

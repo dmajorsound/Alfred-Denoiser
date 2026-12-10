@@ -34,12 +34,16 @@ Quit your DAW, open the installer and click through. It puts Alfred into the com
 >
 > If your browser blocks the download, choose **Keep** in the download list.
 
+### New in 0.54
+- **Presets:** the **Preset** button above the spectrum opens a list of starting points for typical recordings (light cleanup, exterior and traffic, hum and air conditioning, drying the room, voice-over and ADR, field recordings, room tone). A preset sets the faders, thresholds, Enhance, Mode and Preserve Transients; your noise print, the view and the engine switches stay. The same list is in your DAW's preset menu.
+- **Every sample rate:** the **Neural** engine and **Restore / Sidon** now work at 44.1, 88.2, 96, 192 kHz and more, not only at 48 kHz. Alfred converts only for the networks (a few ms more delay outside 48 kHz); the rest of the sound stays at your session's rate. At 48 kHz nothing changes.
+
 ### Enhance: Restore and Sidon (since 0.37)
 The **ENHANCE** button next to NEURAL chooses how the Enhance fader works: Classic, **Restore** or **Sidon**. The two new ones are networks that bring a voice closer to a studio recording. They need several seconds of audio at once and are **not real time**:
 - **Listening (since 0.39):** play a passage once. You hear it without the network while Alfred prepares it in the background (a red line at the bottom tells you). Play the same passage again and you hear the restored voice. Looping a passage works too.
 - **Rendering** (in REAPER: right-click the item, *Apply track/take FX to items as new take*, or Render) always includes it.
 
-With one of them chosen, Alfred's delay is 5 seconds longer; REAPER compensates for it. 48 kHz, Voice mode.
+With one of them chosen, Alfred's delay is 5 seconds longer; REAPER compensates for it. Voice mode, any sample rate (since 0.54).
 - **Restore** keeps the timing and character of the voice; the Enhance fader blends it in.
 - **Sidon** builds the voice anew. It is slow (about real time) and is either on or off.
 
