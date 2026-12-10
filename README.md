@@ -20,6 +20,11 @@ The sound engine's arithmetic is kept exactly as it is: a change that alters a r
 checksum in `tests/dsp_regress.txt`. Commit, and GitHub builds the plug-ins and installers for macOS and Windows
 (Actions tab). "Run workflow" with a tag such as `v0.51-beta` also publishes the installers as a release.
 
+Every source file starts with a comment that says what it does, and each function has a short explanation above
+it. C++ is formatted with `clang-format` and the `.clang-format` file in the repository root (run
+`clang-format -i` on a file before committing); the Python tools with `black -l 120`. `src/core/fft.*` and
+`src/neural/ort/` are third-party code and stay as they came.
+
 ## Build locally
 
 ```

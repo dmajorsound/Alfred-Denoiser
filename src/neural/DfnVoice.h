@@ -1,4 +1,3 @@
-#pragma once
 // Real-time neural voice engine: DeepFilterNet3 (Hendrik Schröter et al., MIT / Apache-2.0) at 48 kHz, written
 // out in plain C++ - no runtime library, the weights come from one file (tools/export_dfn3.py).
 //
@@ -6,75 +5,115 @@
 // band and, for the lowest 96 bins, a deep filter over five frames (two of them ahead). Frame by frame with its
 // own memory, so it runs on any block size and gives the same result every time.
 //
-// Like NeuralVoice it returns, time-aligned and delayed by kLatency samples:
+// It returns two signals, time-aligned with each other and delayed by kLatency samples:
 //   speech  the voice as the network hears it
 //   dry     the unprocessed input
+
+#pragma once
+
 #include <complex>
 #include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
-class DfnModel             // the weights, shared by all instances
+// The weights, shared by all instances.
+class DfnModel
 {
 public:
+    // reads a weight file; nullptr (and a message in error) when it is missing or not the expected file
     static std::shared_ptr<DfnModel> load(const std::string& path, std::string& error);
+
+    // a tensor by its name in the original model, or an empty one
     const std::vector<float>& operator[](const char* name) const;
+
 private:
-    std::map<std::string, std::vector<float>> t;
+    std::map<std::string, std::vector<float>> t; // name -> values
     static const std::vector<float> none;
 };
 
-class DfnNet               // the network's state for one stream, one call per frame
+// The network's state for one stream, one call per frame.
+class DfnNet
 {
 public:
     explicit DfnNet(std::shared_ptr<DfnModel> m);
-    void reset();
+    void reset(); // forget everything heard so far
+
     // fe [32] ERB feature, fs [96] complex feature -> mask [32], coef [96 * 5] (deep filter, oldest tap first)
     void step(const float* fe, const std::complex<float>* fs, float* mask, std::complex<float>* coef);
+
 private:
     std::shared_ptr<DfnModel> M;
+
+    // memory: the last two ERB frames, the last two complex frames, the last four outputs of the first complex
+    // convolution, and the five GRU states (encoder, ERB decoder x2, deep-filter decoder x2)
     std::vector<float> pe, ps, pc, h[5];
+
     // scratch
     std::vector<float> e0, e1, e2, e3, t0, t1, d, c0, c1, emb, x, y, tmp, co, dd;
 };
 
+// The engine around the network: STFT, features, applying the answer, and the dry signal delayed to match.
 class DfnVoice
 {
 public:
+    // frame 20 ms, hop 10 ms, 481 bins, 32 ERB bands, deep filter on 96 bins with 5 taps, 2 of them ahead
     static constexpr int kN = 960, kHop = 480, kBins = 481, kErb = 32, kDf = 96, kOrder = 5, kAhead = 2;
-    static constexpr int kLatency = 4 * kHop;      // 40 ms at 48 kHz
+    static constexpr int kLatency = 4 * kHop; // 40 ms at 48 kHz
 
     explicit DfnVoice(std::shared_ptr<DfnModel> m);
-    void prepare(int numChannels);
+    void prepare(int numChannels); // 1 or 2
     void reset();
+
+    // in: [channels][n]; speech and dry receive [channels][n]. active = false passes the dry signal as speech
+    // (and spends nothing on the network).
     void process(const float* const* in, float* const* speech, float* const* dry, int n, bool active);
 
 private:
     void hop(bool active);
+
+    // the 960-point FFT and the STFT steps around it
     void fft(std::complex<float>* x, int n, int stride, std::complex<float>* out, int sign) const;
     void forward(const float* frame, std::complex<float>* spec);
     void inverse(const std::complex<float>* spec, float* frame);
 
     std::shared_ptr<DfnModel> model;
     DfnNet net;
-    int channels = 1, warm = 0;
-    static constexpr int kWarmHops = 6;
-    std::vector<float> window;
-    std::vector<std::complex<float>> roots, work, workOut;
-    std::vector<int> bandOf;  std::vector<int> bandEdge;
-    // feature normalisation
+
+    int channels = 1;
+    int warm = 0;                       // hops the network has run since it came in
+    static constexpr int kWarmHops = 6; // its voice is used after this many (its memory has filled by then)
+
+    // STFT
+    std::vector<float> window;                             // Vorbis window, as libDF
+    std::vector<std::complex<float>> roots, work, workOut; // FFT twiddles and scratch
+
+    // ERB bands: the band of each bin, and the first bin of each band (plus the end)
+    std::vector<int> bandOf;
+    std::vector<int> bandEdge;
+
+    // feature normalization: running mean level per band (dB), running mean magnitude per deep-filter bin
     std::vector<float> erbMean, dfUnit;
+
     struct Channel
     {
-        std::vector<float> hist, ola, inFifo, speechFifo, dryDelay; int dryPos = 0;
-        std::vector<std::complex<float>> X;
+        std::vector<float> hist;       // the last frame of input (kN samples)
+        std::vector<float> ola;        // overlap-add: the second half of the last output frame
+        std::vector<float> inFifo;     // the hop being collected
+        std::vector<float> speechFifo; // the hop being played out
+        std::vector<float> dryDelay;   // the input delayed by kLatency
+        int dryPos = 0;
+        std::vector<std::complex<float>> X; // the newest spectrum
     };
     std::vector<Channel> ch;
-    int fifoFill = 0;
+    int fifoFill = 0; // position in the current hop
+
     // the last five spectra of each channel and of the middle (index channels)
-    std::vector<std::vector<std::complex<float>>> past; int pastPos = 0;
+    std::vector<std::vector<std::complex<float>>> past;
+    int pastPos = 0;
+
+    // per frame: the middle's spectrum, its cleaned version, a channel's cleaned version, the deep-filter taps
     std::vector<std::complex<float>> Xm, Ym, Yc, coef;
-    std::vector<float> fe, mask, frame;
-    std::vector<std::complex<float>> fs;
+    std::vector<float> fe, mask, frame;  // ERB features, the network's band gains, an output frame
+    std::vector<std::complex<float>> fs; // complex features
 };

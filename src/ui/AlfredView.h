@@ -1,76 +1,128 @@
+// Alfred's interface.
+//
+// It works in immediate mode: once per frame the whole window is drawn, and while drawing, each control checks
+// whether the mouse is over it. Clicks, drags and typed values are then handled for whatever is under the mouse.
+// There are no widget objects; the state that has to outlive a frame (a drag, a value being typed, the meters)
+// lives in the members below.
+//
+// The view never talks to JUCE or the host directly. It reads and writes parameters through Host, gets the
+// plug-in's status in Info and the mouse and keys in Input, and draws on a Canvas.
+
 #pragma once
+
 #include "Canvas.h"
+
 #include <cstdint>
 #include <deque>
 #include <string>
 
 class AlfredDsp;
 
-// Alfred's interface, drawn and handled once per frame (immediate mode): every frame draws the whole window and
-// works out what is under the mouse. Parameters are numbered as the host knows them (1..25, see Param).
 class AlfredView
 {
 public:
+    // The parameters, numbered as the host knows them (1..25). The order is fixed: projects store them by number.
     enum Param
     {
-        pSignal = 1, pNoise, pReverb, pPower, pSolo, pMuteSignal, pMuteNoise, pMuteReverb, pView,
-        pNoiseThr, pTonalThr, pBand1, pBand2, pBand3, pBand4, pBand5, pEnhance, pTheme, pDelta, pMode,
-        pPreserve, pAnalyzer, pSpectrum, pEngine, pEnhanceModel
+        pSignal = 1,
+        pNoise,
+        pReverb,
+        pPower,
+        pSolo,
+        pMuteSignal,
+        pMuteNoise,
+        pMuteReverb,
+        pView,
+        pNoiseThr,
+        pTonalThr,
+        pBand1,
+        pBand2,
+        pBand3,
+        pBand4,
+        pBand5,
+        pEnhance,
+        pTheme,
+        pDelta,
+        pMode,
+        pPreserve,
+        pAnalyzer,
+        pSpectrum,
+        pEngine,
+        pEnhanceModel
     };
 
-    // what the view asks of the plug-in
+    // What the view asks of the plug-in.
     struct Host
     {
         virtual ~Host() = default;
+
+        // parameter values in their own units (dB, %, 0/1 switches, choice numbers)
         virtual double param(int index) const = 0;
-        virtual void setParam(int index, double value) = 0;              // the value only
-        virtual void touch(uint64_t mask, bool endGesture) = 0;          // tell the host (bit = index - 1)
+        virtual void setParam(int index, double value) = 0; // sets the value only; touch() tells the host
+
+        // Tells the host which parameters changed (bit = index - 1), so it can record automation.
+        // endGesture: the change is finished (a click, or the end of a drag).
+        virtual void touch(uint64_t mask, bool endGesture) = 0;
+
+        // the sound engine, for the meters, the spectrum and the noise print
         virtual const AlfredDsp& dsp() const = 0;
-        virtual void learn() = 0;                                        // start / stop learning a noise print
-        virtual void clearPrint() = 0;
+
+        virtual void learn() = 0;      // start / stop learning a noise print
+        virtual void clearPrint() = 0; // drop the learned print
         virtual void openManual() = 0;
-        virtual void updateClick() = 0;
-        virtual void updateMenu() = 0;
+        virtual void updateClick() = 0; // a click on the update note (download, or open the installer)
+        virtual void updateMenu() = 0;  // a right-click on the update note
     };
 
-    // what the plug-in tells the view each frame
+    // What the plug-in tells the view each frame.
     struct Info
     {
-        int neural = 0;            // neural engine: 0 not built in, 1 ready, 2 not available right now
-        int enhInstalled = 0;      // Enhance networks: 1 Restore, 2 Sidon, 3 both, 0 none (or not at 48 kHz)
-        bool enhOn = false, enhLoading = false;
-        int enhPending = 0;        // windows still to prepare
-        int enhState = 0;          // 1 = the restored voice is what plays
-        bool update = false; int updA = 0, updB = 0;
-        int updDl = 0;             // 0 nothing, 1 downloading, 2 downloaded, 3 failed
+        int neural = 0;          // neural engine: 0 not built in, 1 ready, 2 not available right now
+        int enhInstalled = 0;    // Enhance networks: 1 Restore, 2 Sidon, 3 both, 0 none (or not at 48 kHz)
+        bool enhOn = false;      // a network is running
+        bool enhLoading = false; // a network is still loading
+        int enhPending = 0;      // windows still to prepare
+        int enhState = 0;        // 1 = the restored voice is what plays
+
+        // update note
+        bool update = false;    // a newer version is out
+        int updA = 0, updB = 0; // its version number, as A.B
+        int updDl = 0;          // 0 nothing, 1 downloading, 2 downloaded, 3 failed
         double updProg = 0;
-        std::string updTip;
-        std::string version;       // "0.51 beta"
+        std::string updTip; // the tooltip on the note
+
+        std::string version; // "0.51 beta"
     };
 
+    // The mouse and keyboard, as the editor collected them since the last frame.
     struct Input
     {
-        double mouseX = -1, mouseY = -1;
-        int cap = 0;               // 1 left, 2 right, 4 command, 8 shift, 16 alt
-        double wheel = 0;          // the view sets it back to 0
-        std::deque<int> keys;      // typed characters; 13 Enter, 27 Esc, 8 Backspace
+        double mouseX = -1, mouseY = -1; // in pixels; -1 when the mouse is outside
+        int cap = 0;                     // 1 left, 2 right, 4 command, 8 shift, 16 alt
+        double wheel = 0;                // the view sets it back to 0
+        std::deque<int> keys;            // typed characters; 13 Enter, 27 Esc, 8 Backspace
     };
 
     AlfredView();
+
+    // Draws one frame and handles the input.
     // layoutHeight: the height the window is about to have (a resize the host has not done yet), or 0. The layout
     // takes its scale from that height, so a tab change never shows the window shrunk for a moment.
     void frame(Canvas& c, int width, int height, Input& in, Host& host, const Info& info, int layoutHeight = 0);
+    // the theme's background (the editor fills the window with it before the first frame)
     int backgroundColor() const { return cBG; }
 
-    // the height the layout wants at a width of 664, and a key that changes when it does
+    // The height the layout wants at a width of 664, and a key that changes when it does
+    // (the editor resizes the window when the key changes).
     double wantHeight() const { return wantH; }
     int wantKey() const { return wantK; }
 
+    // the window size at 100 %
     static constexpr int kWidth = 664, kHeight = 505;
 
 private:
-    // drawing helpers
-    void text(Canvas& c, const std::string& s, double cx, double y);
+    // ---- drawing helpers
+    void text(Canvas& c, const std::string& s, double cx, double y); // centered on cx
     void arcs(Canvas& c, double cx, double cy, double r, double a0, double a1, double th);
     void rrect(Canvas& c, double x, double y, double w, double h, double r, bool fill);
     void fader(Canvas& c, Host& h, int id, double cx, double y, double hgt, int col, double al, bool wide);
@@ -81,11 +133,15 @@ private:
     void brushQuad(Canvas& c, double cx, double cy, double s, double a0, double b0, double a1, double b1);
     void brush(Canvas& c, double cx, double cy, double s, int bg);
     void ear(Canvas& c, double cx, double cy, double r, double th);
+
+    // the spectrum: the largest value between two fractional bins, a power as a y position, one curve
     double binValue(const double* arr, double b0, double b1, int nb) const;
     double specY(double p) const;
     void curve(Canvas& c, const double* arr, int col, bool fill, double scale, int nb);
 
-    // the faders by id: 1..3 the parts, 40 noise thr, 41 tonal thr, 50..54 band thr, 60 Enhance, 61 Preserve
+    // ---- faders
+    // Each fader has an id: 1..3 the parts, 40 noise threshold, 41 tonal threshold, 50..54 band thresholds,
+    // 60 Enhance, 61 Preserve Transients. These helpers map an id to its parameter, range and default.
     static int paramOf(int id);
     static double minOf(int id) { return id >= 60 ? 0 : id >= 40 ? -12 : -60; }
     static double maxOf(int id) { return id >= 60 ? 100 : id >= 40 ? 12 : 24; }
@@ -93,31 +149,62 @@ private:
     static uint64_t maskOf(int id) { return (uint64_t)1 << (paramOf(id) - 1); }
     double get(Host& h, int id) const { return h.param(paramOf(id)); }
     void set(Host& h, int id, double v);
-    double posOf(Host& h, int id) const;
-    static double valueAt(int id, double t);
+    double posOf(Host& h, int id) const;     // the fader position 0..1 of the current value
+    static double valueAt(int id, double t); // the value at fader position t (0..1)
     std::string valueText(Host& h, int id) const;
+
+    // is the mouse inside a rectangle / a circle?
     bool in(double x, double y, double w, double h) const { return mx >= x && mx < x + w && my >= y && my < y + h; }
-    bool inCircle(double x, double y, double r) const { const double dx = mx - x, dy = my - y; return dx * dx + dy * dy <= r * r; }
+    bool inCircle(double x, double y, double r) const
+    {
+        const double dx = mx - x, dy = my - y;
+        return dx * dx + dy * dy <= r * r;
+    }
 
-    // colors of the theme
-    int cBG = 0, cSURF = 0, cBORD = 0, cTEXT = 0, cMUTED = 0, cLINE = 0, cHAIR = 0, cDIM = 0, cSTAGE = 0;
-    int cACT = 0, cACTX = 0, cACTO = 0, cCTL = 0, cSIG = 0, cAMB = 0, cREV = 0, cIN = 0;
+    // ---- the theme's colors (set at the start of every frame from the Theme parameter)
+    // Controls stay gray; only the three signals carry color.
+    int cBG = 0, cSURF = 0, cBORD = 0;         // window, panels, panel borders
+    int cTEXT = 0, cMUTED = 0, cDIM = 0;       // text: normal, secondary, faint
+    int cLINE = 0, cHAIR = 0, cSTAGE = 0;      // grid lines, hairlines, the spectrum's background
+    int cACT = 0, cACTX = 0, cACTO = 0;        // active: fill, text on the fill, outline
+    int cCTL = 0;                              // fader caps and knobs
+    int cSIG = 0, cAMB = 0, cREV = 0, cIN = 0; // Signal, Noise, Reverb, the input spectrum
 
-    double usc = 1, ox = 0;              // scale and left edge
-    double mx = -1, my = -1;             // mouse in pixels
-    // layout of the spectrum, set while drawing it
+    // ---- layout
+    double usc = 1, ox = 0;  // scale and left edge
+    double mx = -1, my = -1; // mouse in pixels
+
+    // the spectrum, set while drawing it: its rectangle, the first bin shown, ln(fmax / fmin), power scale
     double sx = 0, sy = 0, sw = 0, sh = 0, fb0 = 0, flog = 1, unorm = 1;
+
+    // ---- mouse
     double hovSpanY = 0, hovSpanH = 1;   // the fader under the mouse: its top and height
-    int hover = 0, hoverPrev = 0;
-    bool lbPrev = false, rbPrev = false;
-    int drag = 0; double dragY = 0, dragAcc = 0, dragH = 1;
-    int lastClicked = 0; double lastClickAt = 0;
-    int edit = 0; std::string editText;
-    bool help = false;
-    bool enhAuto = false;
-    double meter[3] = { 0, 0, 0 };
+    int hover = 0, hoverPrev = 0;        // the control under the mouse (this frame, last frame); 0 none
+    bool lbPrev = false, rbPrev = false; // mouse buttons in the last frame (to see presses and releases)
+
+    // a fader drag: which fader, the last mouse y, the position 0..1, the fader's height in pixels
+    int drag = 0;
+    double dragY = 0, dragAcc = 0, dragH = 1;
+
+    // double-click (or command-click) sets a fader back to its default
+    int lastClicked = 0;
+    double lastClickAt = 0;
+
+    // typing a value: the fader being edited (0 none) and the text so far
+    int edit = 0;
+    std::string editText;
+
+    // ---- other state
+    bool help = false;             // the help overlay is open
+    bool enhAuto = false;          // Enhance was set to 100 % by choosing a network, so Classic sets it back to 0
+    double meter[3] = { 0, 0, 0 }; // the meters' falling levels
+
     // the update note's place (from the frame before)
     double upX = 0, upY = 0, upW = 0, upH = 0;
-    double wantH = 0; int wantK = 0;
+
+    double wantH = 0;
+    int wantK = 0;
+
+    // the dmajorsound mark, decoded once (1x and 2x)
     std::vector<unsigned char> logo1, logo2;
 };

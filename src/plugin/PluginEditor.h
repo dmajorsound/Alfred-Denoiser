@@ -1,5 +1,13 @@
+// Alfred's editor window: the bridge between JUCE and the interface (AlfredView).
+//
+// It collects mouse and keys into AlfredView::Input, runs a frame of the view on a timer into an off-screen image,
+// and shows that image. It also answers the view's requests (AlfredView::Host): parameters, the noise print, the
+// manual, and the update note.
+
 #pragma once
+
 #include <juce_gui_basics/juce_gui_basics.h>
+
 #include "PluginProcessor.h"
 #include "../ui/AlfredView.h"
 #include "../ui/Canvas.h"
@@ -15,6 +23,7 @@ public:
     void paint(juce::Graphics&) override;
     void resized() override {}
 
+    // ---- input: every event goes into the view's Input and asks for a frame
     void mouseMove(const juce::MouseEvent&) override;
     void mouseDown(const juce::MouseEvent&) override;
     void mouseDrag(const juce::MouseEvent&) override;
@@ -30,12 +39,15 @@ private:
     // the mouse is busy, 30 otherwise, and never more than a quarter of the message thread's time, so the host's own
     // window (play cursor, meters) always keeps running.
     void frame_(bool forced);
-    double lastFrameAt = 0.0, lastFrameMs = 0.0, lastInputAt = 0.0;
+    double lastFrameAt = 0.0, lastFrameMs = 0.0, lastInputAt = 0.0; // when, how long the last frame took, last input
+
     // a height asked of the host that it has not given yet (hosts resize plug-in windows when they get to it)
-    int pendingH = 0; double pendingSince = 0.0;
+    int pendingH = 0;
+    double pendingSince = 0.0;
     bool inPaint = false;
+
     void updateMouse(const juce::MouseEvent& e);
-    int capFromMods(const juce::ModifierKeys& m) const;
+    int capFromMods(const juce::ModifierKeys& m) const; // buttons and modifier keys as AlfredView::Input::cap
 
     // ---- AlfredView::Host
     double param(int index) const override { return proc.param(index); }
@@ -44,24 +56,29 @@ private:
     const AlfredDsp& dsp() const override { return proc.dsp; }
     void learn() override { proc.dsp.requestLearn = true; }
     void clearPrint() override { proc.dsp.requestClear = true; }
-    void openManual() override { juce::URL("https://dmajorsound.com/software/alfred/manual.html").launchInDefaultBrowser(); }
-    void updateClick() override;                // the note in the footer: download and install, install, or the page
-    void updateMenu() override;                 // its right-click menu
-    juce::String updateTip(int a, int b);       // the text under the mouse for the note
+    void openManual() override
+    {
+        juce::URL("https://dmajorsound.com/software/alfred/manual.html").launchInDefaultBrowser();
+    }
+    void updateClick() override;          // the note in the footer: download and install, install, or the page
+    void updateMenu() override;           // its right-click menu
+    juce::String updateTip(int a, int b); // the text under the mouse for the note
 
+    // ---- state
     AlfredProcessor& proc;
     AlfredView view;
     AlfredView::Input input;
     Canvas canvas;
-    juce::Image frame;      // the frame being drawn
-    juce::Image shown;      // the frame that is on screen
-    int lastWantKey = 0;    // the layout's height changes with the tab and the spectrum
-    juce::SharedResourcePointer<UpdateCheck> updateCheck;   // one for all open Alfred windows
-    bool updFound = false; int updA = 0, updB = 0;
-    std::unique_ptr<juce::FileChooser> folderChooser;
-    juce::String updPage;
-    int buttons = 0;
-    float lastScale = 1.0f;
+    juce::Image frame;                                    // the frame being drawn
+    juce::Image shown;                                    // the frame that is on screen
+    int lastWantKey = 0;                                  // the layout's height changes with the tab and the spectrum
+    juce::SharedResourcePointer<UpdateCheck> updateCheck; // one for all open Alfred windows
+    bool updFound = false;                                // a newer version is out
+    int updA = 0, updB = 0;                               // its version number, as A.B
+    juce::String updPage;                                 // its release page
+    std::unique_ptr<juce::FileChooser> folderChooser;     // choosing the download folder (kept alive while open)
+    int buttons = 0;                                      // mouse buttons held: 1 left, 2 right
+    float lastScale = 1.0f;                               // the screen's pixel density (physical pixels per point)
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR(AlfredEditor)
 };

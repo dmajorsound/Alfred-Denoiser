@@ -52,7 +52,6 @@ target_sources(Alfred PRIVATE
     src/dsp/AlfredDsp.cpp
     src/ui/AlfredView.cpp
     src/ui/Canvas.cpp
-    src/neural/NeuralVoice.cpp
     src/neural/DfnVoice.cpp
     src/neural/Enhance.cpp
     src/core/fft.c)

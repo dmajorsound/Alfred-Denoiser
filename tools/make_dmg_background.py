@@ -6,6 +6,7 @@
 Writes background.png (640 x 420) and background@2x.png (1280 x 840). The build joins them with
 tiffutil -cathidpicheck into .background/background.tiff. The icons sit at (150,160), (330,160), (530,160).
 """
+
 import os, sys
 from PIL import Image, ImageDraw, ImageFont
 
@@ -13,8 +14,10 @@ NAME = "Alfred"
 SUBTITLE = "A simple Denoiser at your Service"
 STEPS = [
     ["Double-click Install Alfred and click through."],
-    ["macOS says it can’t be opened? Click Done, then double-click",
-     "Blocked? Open Privacy & Security, scroll down and click Open Anyway."],
+    [
+        "macOS says it can’t be opened? Click Done, then double-click",
+        "Blocked? Open Privacy & Security, scroll down and click Open Anyway.",
+    ],
     ["Double-click Install Alfred again and choose Open."],
 ]
 FOOTER = "Quit your DAW first. The installer is not signed by Apple, so macOS blocks it the first time – step 2 lets it through."
@@ -33,11 +36,13 @@ def icon(d, x, y, size, k):
 
 
 def badge(d, cx, cy, dia, digit, font):
+    """A numbered blue circle."""
     d.ellipse([cx - dia / 2, cy - dia / 2, cx + dia / 2, cy + dia / 2], fill=BLUE)
     d.text((cx, cy), digit, font=font, fill=WHITE, anchor="mm")
 
 
 def draw(fonts, k, logo=None):
+    """The background at scale k (1 or 2)."""
     W, H = 640 * k, 420 * k
     img = Image.new("RGB", (W, H), WHITE)
     d = ImageDraw.Draw(img)
@@ -78,7 +83,9 @@ def draw(fonts, k, logo=None):
 if __name__ == "__main__":
     fonts, out = sys.argv[1], sys.argv[2]
     here = os.path.dirname(os.path.abspath(__file__))
-    logo = Image.open(sys.argv[3] if len(sys.argv) > 3 else os.path.join(here, "..", "installer", "mac_ui", "logo.png")).convert("RGBA")
+    logo = Image.open(
+        sys.argv[3] if len(sys.argv) > 3 else os.path.join(here, "..", "installer", "mac_ui", "logo.png")
+    ).convert("RGBA")
     os.makedirs(out, exist_ok=True)
     draw(fonts, 1, logo).save(os.path.join(out, "background.png"), optimize=True)
     draw(fonts, 2, logo).save(os.path.join(out, "background@2x.png"), optimize=True)
