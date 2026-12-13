@@ -1,13 +1,12 @@
 // Alfred as a plug-in (VST3, AU, CLAP): the host parameters and project state, and the audio path.
 //
 // The audio path, in order:
-//   neural voice engine   (optional, Voice mode) splits the input into the voice and the rest
-//   AlfredDsp             the sound engine: Signal, Noise and Reverb at the user's levels
-//   Enhance               (optional) Restore or Sidon rebuilds the voice as a studio recording; not real time,
-//                         so it is worked out while the host renders, or on the second pass over a passage
+//   neural voice engine   (Voice mode) splits the input into the voice and the rest
+//   AlfredDsp             the sound engine: Signal, Noise and Reverb at the user's levels, and Enhance
 //
-// Both networks work at 48 kHz. At any other session rate they get their input converted to 48 kHz and only what
-// they change is converted back (RateBridge.h); the classic engine always runs at the session's own rate.
+// Everything runs in real time. Voice mode always uses the neural engine (since 0.55); SFX mode uses the classic
+// engine alone. The network works at 48 kHz; at any other session rate it gets its input converted to 48 kHz and
+// only what it changes is converted back (RateBridge.h). The classic engine always runs at the session's own rate.
 //
 // The parameter values live here (values[]), not in JUCE's parameters, so a value the interface sets stays exact.
 // syncParamsFromHost() picks up what the host changed (automation, its own controls) once per block.
@@ -18,7 +17,6 @@
 
 #include "../dsp/AlfredDsp.h"
 #include "../neural/VoiceFront.h"
-#include "../neural/Enhance.h"
 #include "../neural/RateBridge.h"
 
 #include <array>
@@ -94,12 +92,7 @@ public:
     void touch(uint64_t mask, bool endGesture); // tell the host about values the interface set
 
     // what the plug-in adds around the engine, for the interface
-    std::atomic<int> extNeural{ 2 };       // 1 ready, 2 not available right now
-    std::atomic<int> extEnh{ 0 };          // Enhance networks installed: 1 Restore, 2 Sidon (bits)
-    std::atomic<bool> extEnhOn{ false };   // an Enhance network is armed
-    std::atomic<bool> extEnhLoad{ false }; // ... and still loading
-    std::atomic<int> extEnhPend{ 0 };      // windows still to prepare
-    std::atomic<int> extEnhState{ 0 };     // 1 = the restored voice is what plays
+    std::atomic<int> extNeural{ 2 }; // the neural engine: 1 ready, 2 its files are missing
 
     juce::SpinLock stateLock; // held by the audio thread; state save/load takes it too
 
@@ -109,7 +102,7 @@ private:
     void process(juce::AudioBuffer<T>& buffer, bool bypassed);
 
     void syncParamsFromHost();         // picks up what the host changed since the last block
-    void handleAsyncUpdate() override; // message thread: power/bypass link, latency, loading models
+    void handleAsyncUpdate() override; // message thread: power/bypass link, latency
     AlfredDsp::Params engineParams(bool power) const;
 
     // a value in its own units to the host's 0..1 and back
@@ -159,37 +152,20 @@ private:
     // other rate VoiceAtRate converts for it.
     void loadNeural();
 
-    // the network sits in the signal path only while the engine switch is on Neural: with the classic engine
-    // Alfred has no extra delay and spends nothing on the network
-    bool frontInPath() const { return neural != nullptr && front != nullptr && values[24] >= 0.5; }
+    // the network sits in the signal path whenever its files are installed, in both modes, so switching between
+    // Voice and SFX never changes the plug-in's delay
+    bool frontInPath() const { return neural != nullptr && front != nullptr; }
     int neuralLatency() const { return frontInPath() ? atRate->latency() : 0; }
-    bool frontWasInPath = false; // last block; when the network comes in, it starts afresh
 
     // DeepFilterNet3, written out in C++: its weights are the only file it needs
     std::shared_ptr<DfnModel> dfnModel;
     std::unique_ptr<DfnVoice> neural;
     bool neuralTried = false; // the weights are looked for once
-    bool wasPlaying = false;  // the transport ran in the last block (a new start resets the network and Enhance)
+    bool wasPlaying = false;  // the transport ran in the last block (a new start resets the network)
     std::unique_ptr<VoiceAtRate<DfnVoice>> atRate;            // the network at the session's rate
     std::unique_ptr<VoiceFront<VoiceAtRate<DfnVoice>>> front; // ... in front of the classic engine
     std::vector<float> nIn[2];                                // a block of input for the network, per channel
     std::vector<double> nCore[2]; // what the network hands to the classic engine, per channel
-
-    // ---- Enhance: studio restoration of the voice (Restore or Sidon), worked out while the host renders offline
-    std::shared_ptr<EnhanceModels> enhModels;
-    EnhanceStage enh;
-
-    int enhModel() const; // the armed model (0 = none): chosen and installed
-    int enhLatency() const { return enhModel() != 0 ? enh.latency() : 0; }
-    void enhRun(double* const* voice, const double* const* rest, int n, int nch);
-    std::vector<double> eVoice[2], eRest[2]; // the voice and the rest of a block, per channel
-    std::atomic<int> pendingEnhLoad{ 0 };    // a model to load on the message thread (0 none)
-    bool enhLive = false; // ALFRED_ENHANCE_LIVE set: Enhance runs in real time too (for testing on fast machines)
-
-    // Enhance prepares fixed windows of the timeline. The host's play position tells which window a block is in;
-    // a jump (loop, seek) starts a new one. jumpBudget limits that for hosts whose position never agrees.
-    juce::int64 expectedPos = -1;
-    int jumpBudget = 8;
 
     // ---- latency: changes are reported to the host from the message thread
     std::atomic<int> pendingLatency{ -1 };

@@ -171,11 +171,6 @@ void AlfredEditor::frame_(bool forced)
     // what the view needs to know about the plug-in
     AlfredView::Info info;
     info.neural = proc.extNeural.load();
-    info.enhInstalled = proc.extEnh.load();
-    info.enhOn = proc.extEnhOn.load();
-    info.enhLoading = proc.extEnhLoad.load();
-    info.enhPending = proc.extEnhPend.load();
-    info.enhState = proc.extEnhState.load();
     info.version = JucePlugin_VersionString;
     {
         // "0.51.0" -> "0.51 beta"

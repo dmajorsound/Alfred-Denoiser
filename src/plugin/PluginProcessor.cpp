@@ -45,8 +45,10 @@ namespace
         { 21, 50.0, 0.0, 100.0, 0.1, "Preserve Transients (%)", nullptr },
         { 22, 0.0, 0.0, 1.0, 1.0, "Analyzer", "Off|On" },
         { 23, 0.0, 0.0, 1.0, 1.0, "Spectrum", "Folded|Open" },
-        { 24, 0.0, 0.0, 1.0, 1.0, "Voice Engine", "Classic|Neural" },
-        { 25, 0.0, 0.0, 2.0, 1.0, "Enhance Model", "Classic|Restore|Sidon" },
+        // 24 and 25 are kept so old projects and automation still load, but since 0.55 they change nothing: Voice
+        // mode always runs the neural engine, and Enhance is always the classic, real-time one.
+        { 24, 0.0, 0.0, 1.0, 1.0, "Voice Engine (unused)", "Classic|Neural" },
+        { 25, 0.0, 0.0, 2.0, 1.0, "Enhance Model (unused)", "Classic|Restore|Sidon" },
     };
 } // namespace
 
@@ -91,8 +93,6 @@ AlfredProcessor::AlfredProcessor()
     powerParam->addListener(&powerListener);
     bypassParam->addListener(&bypassListener);
 
-    enhLive = juce::SystemStats::getEnvironmentVariable("ALFRED_ENHANCE_LIVE", {}).isNotEmpty();
-
     // a first state at a default rate; the real rate arrives with prepareToPlay
     dsp.block(engineParams(true), false, false, false);
     dsp.prepare(srate);
@@ -116,11 +116,11 @@ bool AlfredProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
     return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
 }
 
-// The neural engine's two files are installed once for all plug-in formats:
+// The neural engine's weights are installed once for all plug-in formats:
 //   macOS    /Library/Application Support/dmajorsound/Alfred
 //   Windows  C:\ProgramData\dmajorsound\Alfred
-// (or the folder named by the environment variable ALFRED_NEURAL_DIR). Without them Alfred runs its classic engine.
-// The same folders hold the ONNX Runtime library and the Enhance networks (Restore, Sidon), if installed.
+// (or the folder named by the environment variable ALFRED_NEURAL_DIR). Without them Alfred runs its classic engine
+// in Voice mode too, and the interface says the files are missing.
 // Looked for once, on the first prepareToPlay.
 void AlfredProcessor::loadNeural()
 {
@@ -138,92 +138,30 @@ void AlfredProcessor::loadNeural()
 #if JUCE_MAC
     dirs.add(common.getChildFile("Application Support/dmajorsound/Alfred"));
     dirs.add(user.getChildFile("Application Support/dmajorsound/Alfred"));
-    const char* libName = "libonnxruntime.dylib";
-#elif JUCE_WINDOWS
-    dirs.add(common.getChildFile("dmajorsound/Alfred"));
-    dirs.add(user.getChildFile("dmajorsound/Alfred"));
-    const char* libName = "onnxruntime.dll";
 #else
     dirs.add(common.getChildFile("dmajorsound/Alfred"));
     dirs.add(user.getChildFile("dmajorsound/Alfred"));
-    const char* libName = "libonnxruntime.so";
 #endif
 
+    // the first folder with the DeepFilterNet3 weights
     for (const auto& d : dirs)
     {
-        const juce::File lib = d.getChildFile(libName), model = d.getChildFile("deepfilternet3_48k.bin");
-
-        // Enhance: the first folder with ONNX Runtime and at least one of the networks
-        if (lib.existsAsFile() && enhModels == nullptr)
-        {
-            auto m = EnhanceModels::get(lib.getFullPathName().toStdString(), d.getFullPathName().toStdString());
-            if (m->installed(EnhanceModels::kRestore) || m->installed(EnhanceModels::kSidon))
-            {
-                enhModels = m;
-                enh.setModels(m);
-            }
-        }
-
-        // the voice engine: the first folder with the DeepFilterNet3 weights
-        if (neural != nullptr)
-            continue;
+        const juce::File model = d.getChildFile("deepfilternet3_48k.bin");
         if (!model.existsAsFile())
             continue;
         std::string error;
         if ((dfnModel = DfnModel::load(model.getFullPathName().toStdString(), error)) != nullptr)
+        {
             neural = std::make_unique<DfnVoice>(dfnModel);
+            return;
+        }
     }
-}
-
-// The Enhance network that is armed: chosen in the interface and installed.
-int AlfredProcessor::enhModel() const
-{
-    if (enhModels == nullptr)
-        return 0;
-    const int m = (int)(values[25] + 0.5);
-    return (m == EnhanceModels::kRestore || m == EnhanceModels::kSidon) && enhModels->installed(m) ? m : 0;
-}
-
-// Runs Enhance on a block. voice: the classic engine's output, restored in place; rest: what comes back at the
-// Noise fader's level (or nullptr), passed through untouched.
-void AlfredProcessor::enhRun(double* const* voice, const double* const* rest, int n, int nch)
-{
-    const int m = enhModel();
-
-    // not in memory yet: the message thread loads it, and the block passes unchanged meanwhile
-    const bool ready = enhModels->loaded(m);
-    if (!ready && pendingEnhLoad.exchange(m) != m)
-        triggerAsyncUpdate();
-
-    // Enhance only works on the plain voice: power on, no delta, Signal heard, not muted, Voice mode
-    const int delta = (int)(values[19] + 0.5), solo = (int)(values[5] + 0.5);
-    const bool plain = powerNow && delta == 0 && (solo == 0 || (solo & 1)) && values[6] < 0.5 && values[20] < 0.5;
-    const double amount = plain ? values[17] * 0.01 : 0.0;
-
-    // The networks need seconds of audio at once and more time than playback allows. In an offline render every
-    // window is worked out on the spot; during playback a passage passes unchanged the first time, is worked out
-    // in the background, and is heard restored when it plays again.
-    juce::ignoreUnused(nch);
-    enh.process(voice, rest, n, m, amount, isNonRealtime() || enhLive);
-
-    // for the interface
-    extEnhPend = enh.waiting();
-    extEnhState = amount > 0.0 ? enh.hearing() : 0;
 }
 
 // Sets everything up for a sample rate and block size: the engines, the buffers, and the latency.
 void AlfredProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
     loadNeural(); // before the lock: loading the model takes a moment
-
-    // the chosen Enhance network is loaded now, so the first render does not wait for it
-    if (enhModels != nullptr)
-    {
-        const int m = (int)(values[25] + 0.5);
-        std::string error;
-        if (m != 0 && enhModels->installed(m))
-            enhModels->load(m, error);
-    }
 
     const juce::SpinLock::ScopedLockType lock(stateLock);
     syncParamsFromHost();
@@ -252,18 +190,8 @@ void AlfredProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         }
     }
 
-    // Enhance and its block buffers
-    const int nchs = juce::jmin(2, juce::jmax(1, getTotalNumInputChannels()));
-    enh.prepare(nchs, samplesPerBlock, sampleRate);
-    const size_t ecap = (size_t)juce::jmax(4096, front ? front->capacity() : 0);
-    for (int c = 0; c < 2; ++c)
-    {
-        eVoice[c].assign(4096, 0.0);
-        eRest[c].assign(ecap, 0.0);
-    }
-
-    // the total delay: classic engine, plus the network, plus Enhance (each only while it is in use)
-    const int lat = dsp.latency() + neuralLatency() + enhLatency();
+    // the total delay: classic engine, plus the network (when it is installed)
+    const int lat = dsp.latency() + neuralLatency();
     if (lat != reportedLatency)
     {
         reportedLatency = lat;
@@ -353,25 +281,13 @@ AlfredDsp::Params AlfredProcessor::engineParams(bool power) const
     return p;
 }
 
-// Message thread: what the audio thread may not do itself (report latency, load a network) and the link between
+// Message thread: what the audio thread may not do itself (report latency) and the link between
 // the power button and the host's bypass.
 void AlfredProcessor::handleAsyncUpdate()
 {
     const int lat = pendingLatency.exchange(-1);
     if (lat >= 0 && lat != getLatencySamples())
         setLatencySamples(lat);
-
-    // an Enhance model was chosen that is not in memory yet: load it here, off the audio thread
-    const int want = pendingEnhLoad.load();
-    if (want != 0 && enhModels != nullptr)
-    {
-        extEnhLoad = true;
-        std::string error;
-        enhModels->load(want, error);
-        extEnhLoad = false;
-        int expected = want;
-        pendingEnhLoad.compare_exchange_strong(expected, 0);
-    }
 
     // power button <-> host bypass
     const int link = pendingLink.exchange(0);
@@ -413,69 +329,31 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
     // switching causes no jump in timing (the bypass parameter itself is linked to the power button)
     powerNow = !bypassed && values[4] >= 0.5;
 
-    // ---- the transport: playing or not, and where
+    // ---- the transport: a new start makes the neural engine forget what it heard before, as the classic engine
+    // does, so a render always begins from the same state
     bool playing = false;
-    {
-        bool hasPos = false;
-        juce::int64 tpos = 0;
-        if (auto* ph = getPlayHead())
-            if (auto pos = ph->getPosition())
-            {
-                playing = pos->getIsPlaying();
-                if (auto ts = pos->getTimeInSamples())
-                {
-                    hasPos = true;
-                    tpos = *ts;
-                }
-            }
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+            playing = pos->getIsPlaying();
+    if (playing && !wasPlaying && front)
+        front->reset();
+    wasPlaying = playing;
 
-        // playback starts: the neural engine forgets what it heard before, as the classic engine does, so a render
-        // always begins from the same state
-        if (playing && !wasPlaying && front)
-            front->reset();
-
-        // Enhance cuts the audio into windows on a fixed grid of the timeline, so a passage that plays again is cut
-        // the same way and its prepared windows are found again. A jump (loop, seek) starts a new window.
-        if (playing && !wasPlaying)
-        {
-            enh.reset();
-            enh.align(hasPos ? (long long)tpos : 0);
-            jumpBudget = 8;
-        }
-        else if (playing && hasPos && expectedPos >= 0 && jumpBudget > 0 && std::abs(tpos - expectedPos) > 256)
-        {
-            enh.align((long long)tpos);
-            --jumpBudget; // a host whose position never agrees with the audio does not keep cutting windows
-        }
-
-        expectedPos = playing && hasPos ? tpos + n : -1;
-        wasPlaying = playing;
-    }
-
-    // ---- which engines run in this block, and what the interface shows about them
-    const bool neuralUsable = neural != nullptr;
-    extNeural = neuralUsable ? 1 : 2;
+    // ---- which engine delivers the voice, and what the interface shows about it. Since 0.55 Voice mode always runs
+    // the neural engine; SFX mode runs the classic engine alone (the network only knows speech). When the
+    // network's files are missing, Voice mode falls back to the classic engine and the interface says so.
+    extNeural = neural != nullptr ? 1 : 2;
     // when the neural engine delivers the voice, the classic engine must not look for noise in it a second time
-    const bool neuralOn =
-        neural != nullptr && front != nullptr && neuralUsable && powerNow && values[20] < 0.5 && values[24] >= 0.5;
-    const int em = enhModel();
-    extEnh = enhModels == nullptr ? 0
-                                  : (enhModels->installed(EnhanceModels::kRestore) ? 1 : 0) +
-                                        (enhModels->installed(EnhanceModels::kSidon) ? 2 : 0);
-    extEnhOn = em != 0; // the classic engine's own Enhance steps aside
-    dsp.block(engineParams(!bypassed), playing, em != 0, neuralOn);
+    const bool neuralOn = frontInPath() && powerNow && values[20] < 0.5;
+    dsp.block(engineParams(!bypassed), playing, false, neuralOn);
 
     // ---- the samples (mono runs as left = right)
     T* l = buffer.getWritePointer(0);
     T* r = nch > 1 ? buffer.getWritePointer(1) : nullptr;
-    const bool inPath = frontInPath();
-    if (inPath && !frontWasInPath)
-        front->reset(); // the network comes into the path: it starts afresh
-    frontWasInPath = inPath;
 
-    if (!inPath)
+    if (!frontInPath())
     {
-        // ---- the classic engine alone, sample by sample
+        // ---- the classic engine alone, sample by sample (only when the network's files are missing)
         for (int i = 0; i < n; ++i)
         {
             double a = (double)l[i], b = r ? (double)r[i] : (double)l[i];
@@ -484,34 +362,12 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
             if (r)
                 r[i] = (T)b;
         }
-
-        // then Enhance on the whole output, in pieces of at most 4096 samples
-        if (em != 0)
-        {
-            for (int start = 0; start < n; start += 4096)
-            {
-                const int len = juce::jmin(4096, n - start);
-                for (int i = 0; i < len; ++i)
-                {
-                    eVoice[0][(size_t)i] = (double)l[start + i];
-                    if (r)
-                        eVoice[1][(size_t)i] = (double)r[start + i];
-                }
-                double* vp[2] = { eVoice[0].data(), eVoice[1].data() };
-                enhRun(vp, nullptr, len, nch);
-                for (int i = 0; i < len; ++i)
-                {
-                    l[start + i] = (T)vp[0][i];
-                    if (r)
-                        r[start + i] = (T)vp[1][i];
-                }
-            }
-        }
     }
     else
     {
         // ---- with the neural voice engine in front: the network's voice goes through the classic engine, and what
-        // the network took away comes back at the level of the Noise fader
+        // the network took away comes back at the level of the Noise fader. In SFX mode the network only passes
+        // the input through, delayed, so the plug-in's delay stays the same in both modes.
         double levelHi, levelLo;
         VoiceFront<VoiceAtRate<DfnVoice>>::levels(dsp.noiseGain(), (int)(values[19] + 0.5), powerNow, levelHi, levelLo);
         const int cap = front->capacity();
@@ -539,18 +395,7 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
                 if (r)
                     cp[1][i] = b;
             }
-            if (em != 0)
-            {
-                // the rest is kept apart, so that only the voice is restored
-                for (int c = 0; c < 2; ++c)
-                    std::fill(eRest[c].begin(), eRest[c].begin() + len, 0.0);
-                double* rp[2] = { eRest[0].data(), eRest[1].data() };
-                front->post(rp, len, levelHi, levelLo, dsp.latency());
-                const double* rc[2] = { rp[0], rp[1] };
-                enhRun(cp, rc, len, nch);
-            }
-            else
-                front->post(cp, len, levelHi, levelLo, dsp.latency()); // the rest is mixed back in
+            front->post(cp, len, levelHi, levelLo, dsp.latency()); // the rest is mixed back in
 
             for (int i = 0; i < len; ++i)
             {
@@ -565,8 +410,8 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
     for (int ch = nch; ch < buffer.getNumChannels(); ++ch)
         buffer.clear(ch, 0, n);
 
-    // a changed delay (an engine came in or went out) is reported from the message thread
-    const int lat = dsp.latency() + neuralLatency() + enhLatency();
+    // a changed delay is reported from the message thread
+    const int lat = dsp.latency() + neuralLatency();
     if (lat != reportedLatency)
     {
         reportedLatency = lat;

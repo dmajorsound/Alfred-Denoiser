@@ -544,8 +544,8 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     //   1..3     the parts' faders            101..103  their values (click to type)
     //   4..6     solo        7..9 mute        10..12    delta
     //   20 power   21 Adaptive   22 the ear (noise print)   23 / 24 Basic / Expert tab   26 reset
-    //   27 theme   28 / 29 Voice / SFX   30 spectrum   31 Analyzer   32 spectrum bar   33 Neural
-    //   34 update note   35 Enhance model   36 help   37..39 inside the help panel   99 outside it
+    //   27 theme   28 / 29 Voice / SFX   30 spectrum   31 Analyzer   32 spectrum bar   (33 was Neural)
+    //   34 update note   (35 was the Enhance model)   36 help   37..39 inside the help panel   99 outside it
     //   42 preset button   70..79 the entries of the preset menu   98 outside it
     //   40, 41, 50..54, 60, 61  the Expert faders (see AlfredView.h), 100 + id their values
     hover = 0;
@@ -715,26 +715,16 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     if (in(sx, fby, sw, fbh))
         hover = 32;
 
-    // the neural voice engine (1 ready, 2 not available right now)
-    const double nbw = std::floor(62 * usc), nbh = std::floor(13 * usc), nbx = sx + sw - nbw - std::floor(4 * usc),
-                 nby = fby + std::floor((fbh - nbh) / 2);
-    if (info.neural > 0 && in(nbx, nby, nbw, nbh))
-        hover = 33;
-
-    // the Enhance model (1 = Restore installed, 2 = Sidon installed, 3 = both)
-    const double ebw = std::floor(118 * usc), ebx = nbx - ebw - std::floor(6 * usc);
-    if (info.enhInstalled > 0 && in(ebx, nby, ebw, nbh))
-        hover = 35;
-
-    // the preset button, left of the Enhance and Neural buttons; its menu opens below it
-    const double pbw = std::floor(176 * usc), pbx = (info.enhInstalled > 0 ? ebx
-                                                     : info.neural > 0     ? nbx
-                                                                           : sx + sw - std::floor(4 * usc)) -
-                                                    pbw - std::floor(6 * usc);
+    // the preset button at the right end of the bar; its menu opens below it. (Until 0.54 the Enhance model and
+    // Neural buttons sat to its right; since 0.55 Voice mode always runs the neural engine and Enhance is always
+    // the real-time one, so there is nothing left to switch.)
+    const double nbh = std::floor(13 * usc), nby = fby + std::floor((fbh - nbh) / 2);
+    const double pbw = std::floor(176 * usc), pbx = sx + sw - std::floor(4 * usc) - pbw;
     if (in(pbx, nby, pbw, nbh))
         hover = 42;
     const double pmw = std::max(pbw, std::floor(196 * usc)), pmr = std::floor(20 * usc), pmp = std::floor(6 * usc),
-                 pmx = pbx, pmy = nby + nbh + std::floor(4 * usc), pmh = pmr * AlfredPresets::kCount + 2 * pmp;
+                 pmx = pbx + pbw - pmw, pmy = nby + nbh + std::floor(4 * usc),
+                 pmh = pmr * AlfredPresets::kCount + 2 * pmp;
     const int presetNow = AlfredPresets::current(P);
 
     // the update note is drawn with the footer, further down; its place is known from the frame before
@@ -762,31 +752,6 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
         c.x = sx + std::floor(24 * usc);
         c.y = std::floor(fby + (fbh - t) / 2);
         c.text("Spectrum");
-    }
-
-    // the Neural button (only when the engine is built in); it is off in SFX mode
-    if (info.neural > 0)
-    {
-        const bool neuralOn = P(pEngine) >= 0.5 && info.neural == 1 && !sfx;
-        button(c, nbx, nby, nbw, nbh, neuralOn, hover == 33, "Neural");
-    }
-
-    // the Enhance model button, and the notes the footer shows while a network prepares or plays
-    const int em = info.enhOn ? iround(P(pEnhanceModel)) : 0;
-    const std::string enhName = em == 1 ? "Restore" : "Sidon";
-    std::string enhWait, enhHear;
-    if (info.enhInstalled > 0)
-    {
-        button(c, ebx, nby, ebw, nbh, em > 0, hover == 35,
-               em == 1   ? "Enhance: Restore"
-               : em == 2 ? "Enhance: Sidon"
-                         : "Enhance: Classic");
-        enhWait = info.enhPending > 0
-                      ? fmt("Not real time: preparing %s, %d parts to go. Play the passage again to hear it.",
-                            enhName.c_str(), info.enhPending)
-                      : fmt("Not real time: play a passage once to prepare %s, again to hear it. Renders include it.",
-                            enhName.c_str());
-        enhHear = enhName + " preview: you hear the restored voice.";
     }
 
     // the preset button: the preset the values are now (or Custom), and a small arrow for its menu
@@ -1267,7 +1232,6 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
                     setP(v.index, AlfredPresets::valueOf(p, v.index));
                     mask |= (uint64_t)1 << (v.index - 1);
                 }
-                enhAuto = false;
                 host.touch(mask, false);
                 host.touch(mask, true);
                 presets = false;
@@ -1436,34 +1400,6 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
             presets = true;
         else if (hover == 34)
             host.updateClick();
-        else if (hover == 35)
-        {
-            // Classic -> Restore -> Sidon -> Classic, skipping what is not installed. Choosing a network with Enhance
-            // at zero would do nothing, so Enhance goes to 100 % then, and back to zero when Classic returns.
-            int m = iround(P(pEnhanceModel));
-            m = m == 0 ? ((info.enhInstalled & 1) ? 1 : 2) : m == 1 ? ((info.enhInstalled & 2) ? 2 : 0) : 0;
-            uint64_t mask = (uint64_t)1 << (pEnhanceModel - 1);
-            if (m > 0 && P(pEnhance) < 0.5)
-            {
-                setP(pEnhance, 100);
-                enhAuto = true;
-                mask |= (uint64_t)1 << (pEnhance - 1);
-            }
-            if (m == 0 && enhAuto)
-            {
-                setP(pEnhance, 0);
-                enhAuto = false;
-                mask |= (uint64_t)1 << (pEnhance - 1);
-            }
-            setP(pEnhanceModel, m);
-            host.touch(mask, false);
-            host.touch(mask, true);
-        }
-        else if (hover == 33)
-        {
-            setP(pEngine, P(pEngine) >= 0.5 ? 0 : 1);
-            touch(pEngine);
-        }
         else if (hover == 32)
         {
             // open the spectrum display or fold it away. The analyzer stays as it is: off, unless switched on in the
@@ -1672,20 +1608,6 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
         tip = "Opens the manual on dmajorsound.com in your browser.";
     else if (h == 38 || h == 39 || h == 99)
         tip = "Esc or a click outside closes the help.";
-    else if (h == 35)
-        tip =
-            info.enhLoading ? "Loading the Enhance model ..."
-            : !info.enhOn   ? "Enhance: classic. Click for Restore or Sidon (studio voice, not real time)."
-            : P(pEnhanceModel) < 1.5
-                ? "Restore: studio voice. Not real time: play a passage twice to hear it. Renders include it."
-                : "Sidon: voice built anew, slow. Not real time: play a passage twice to hear it. Renders include it.";
-    else if (h == 33)
-        tip = info.neural == 2 ? "Neural voice engine: not available (its files are not installed)."
-              : sfx            ? "Neural voice engine: works in Voice mode only."
-              : P(pEngine) >= 0.5
-                  ? "Neural voice engine (DeepFilterNet3) is on: more CPU, 40 ms more delay. Click for the classic "
-                    "engine."
-                  : "Classic engine is on (real time, light on CPU). Click for the neural voice engine.";
     else if (h == 32)
         tip = fold ? "Spectrum: click to open the display. The analyzer stays off until you switch it on there."
                    : "Spectrum: click to fold the display away.";
@@ -1718,17 +1640,11 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
         tip = "Enhance: a close studio voice. Evens the tone and the words, and takes the room down (Voice mode).";
     else if (!on)
         tip = "Bypassed.";
-    // Restore and Sidon are not real time: say so in red as long as the restored voice is not what plays
-    else if (info.enhOn && P(pEnhance) >= 0.5 && info.enhState != 1)
+    // the neural engine's files are missing (a broken install): Voice mode runs the classic engine, say so in red
+    else if (info.neural == 2 && !sfx)
     {
         c.colorRGB(0.94, 0.27, 0.27);
-        tipS = enhWait;
-        tip = tipS.c_str();
-    }
-    else if (info.enhOn && P(pEnhance) >= 0.5)
-    {
-        tipS = enhHear;
-        tip = tipS.c_str();
+        tip = "Neural engine files are missing: please reinstall Alfred. The classic engine runs meanwhile.";
     }
     else if (pmode == 2)
         tip = "Using the learned noise print.";

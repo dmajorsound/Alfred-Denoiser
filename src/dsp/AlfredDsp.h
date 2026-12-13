@@ -48,7 +48,8 @@ public:
 
     // Once per audio block, before the samples.
     //   playing           the host's transport is running
-    //   enhanceByNetwork  Restore/Sidon does the enhancing, so the classic Enhance steps aside
+    //   enhanceByNetwork  a network does the enhancing, so the classic Enhance steps aside (always false since
+    //                     0.55, when Restore and Sidon were removed)
     //   neuralVoice       the neural engine already delivers the voice
     void block(const Params& p, bool playing, bool enhanceByNetwork, bool neuralVoice);
 
@@ -231,5 +232,5 @@ private:
     double tr_glob = 1, tr_loc = 0; // Preserve Transients: 0..100 % and 100..200 % of the knob, as 0..1
     double tr_frac = 0.5;           // how much of a hit is kept, from Preserve Transients
     double thn = 1, tht = 1;        // noise and tonal threshold as power factors
-    bool enhByNetwork = false;      // Restore/Sidon does the enhancing
+    bool enhByNetwork = false;      // a network does the enhancing (unused since 0.55)
 };

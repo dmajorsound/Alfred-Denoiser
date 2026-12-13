@@ -1,4 +1,4 @@
-// Checks the sample-rate bridge for the networks (src/neural/RateBridge.h) without a host or a model.
+// Checks the sample-rate bridge for the neural voice engine (src/neural/RateBridge.h) without a host or a model.
 // ratetest            prints one line per rate and check, and exits with 1 if any check fails.
 //
 // The engine here is a stand-in with DfnVoice's interface and delay. It either changes nothing, or takes away
@@ -6,7 +6,6 @@
 //   pass      engine changes nothing: the voice is the input, delayed, bit for bit
 //   cancel    engine takes everything: a 1 kHz tone must cancel (the voice is input minus the converted rest)
 //   blocks    the same render with changing block sizes gives the same samples
-//   enhance   a block converted to 48 kHz and back stays the same below the cutoff
 
 #include "../src/neural/RateBridge.h"
 
@@ -124,22 +123,6 @@ int main()
         // blocks: changing block sizes give the same result
         const auto varied = render(x, rate, true, 0, lat);
         report("blocks", rate, varied == cancel, "");
-
-        // enhance: a window to 48 kHz and back
-        const int n48 = resampledLength(n, rate, 48000.0);
-        std::vector<float> w48((size_t)n48), back((size_t)n);
-        resampleBlock(x.data(), n, rate, w48.data(), n48, 48000.0);
-        resampleBlock(w48.data(), n48, 48000.0, back.data(), n, rate);
-        e = 0;
-        r = 0;
-        for (int i = (int)(0.1 * rate); i < n / 2 - (int)(0.1 * rate); ++i)
-        {
-            e += (double)(back[(size_t)i] - x[(size_t)i]) * (back[(size_t)i] - x[(size_t)i]);
-            r += (double)x[(size_t)i] * x[(size_t)i];
-        }
-        const double edb = 10.0 * std::log10(e / r + 1e-30);
-        std::snprintf(buf, sizeof buf, "1 kHz tone there and back, error %.1f dB", edb);
-        report("enhance", rate, rate == 48000.0 || edb < -80.0, buf);
     }
     return failures > 0 ? 1 : 0;
 }

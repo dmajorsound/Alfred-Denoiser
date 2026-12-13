@@ -1,10 +1,10 @@
-; Alfred uninstaller for Windows (Inno Setup 6): removes Alfred as VST3 and CLAP, with its neural engine and
-; Enhance models. Projects and audio stay untouched. ISCC /DAppVer=0.54 beta /DFileVer=0.54_beta
+; Alfred uninstaller for Windows (Inno Setup 6): removes Alfred as VST3 and CLAP, with its neural engine (and the
+; Enhance models of older versions). Projects and audio stay untouched. ISCC /DAppVer=0.55 beta /DFileVer=0.55_beta
 #ifndef AppVer
-  #define AppVer "0.54 beta"
+  #define AppVer "0.55 beta"
 #endif
 #ifndef FileVer
-  #define FileVer "0.54_beta"
+  #define FileVer "0.55_beta"
 #endif
 
 [Setup]
@@ -37,7 +37,7 @@ Source: "welcome-brand-200.bmp"; DestDir: "{tmp}"; Flags: dontcopy
 [Messages]
 SetupWindowTitle=Uninstall Alfred
 WelcomeLabel1=Uninstall Alfred
-WelcomeLabel2=This removes Alfred as VST3 and CLAP plug-in from the common plug-in folders, with its neural engine and Enhance models.%n%nYour projects and audio stay untouched.%n%nQuit your DAW first.
+WelcomeLabel2=This removes Alfred as VST3 and CLAP plug-in from the common plug-in folders, with its neural engine.%n%nYour projects and audio stay untouched.%n%nQuit your DAW first.
 WizardReady=Ready to uninstall
 ReadyLabel1=Alfred will now be removed.
 ReadyLabel2a=Click Uninstall to continue.
@@ -55,7 +55,7 @@ FinishedLabel=Alfred has been removed. Rescan your plug-ins in your DAW.
 procedure InitializeWizard();
 begin
   BrandWelcome('Uninstall Alfred',
-    'This removes Alfred as VST3 and CLAP plug-in from the common plug-in folders, with its neural engine and Enhance models. Your projects and audio stay untouched.' + #13#10 + #13#10 +
+    'This removes Alfred as VST3 and CLAP plug-in from the common plug-in folders, with its neural engine. Your projects and audio stay untouched.' + #13#10 + #13#10 +
     'Quit your DAW first.');
 end;
 

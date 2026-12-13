@@ -1456,7 +1456,8 @@ void AlfredDsp::updateParams(const Params& p)
     // ---- power, Enhance, mode
     bpt = p.power ? 1 : 0;
 
-    // with Restore or Sidon chosen the plug-in's network does the enhancing; the classic Enhance steps aside
+    // until 0.54 a network (Restore or Sidon) could do the enhancing, and the classic Enhance stepped aside; since
+    // 0.55 the plug-in always passes false here
     enh_amt = enhByNetwork ? 0 : p.enhance * 0.01;
     mode_fx = p.sfx;
 

@@ -5,8 +5,6 @@
     <background file="background.tiff" alignment="bottomleft" scaling="none"/>
     <background-darkAqua file="background-darkAqua.tiff" alignment="bottomleft" scaling="none"/>
     <welcome file="welcome.html" mime-type="text/html"/>
-    <!-- the Restore model's license (OpenRAIL) has to be accepted; the page is written by the build -->
-    <license file="license.html" mime-type="text/html"/>
     <!-- the installer shows a page where each plug-in format can be switched on or off -->
     <options customize="always" require-scripts="false" hostArchitectures="arm64,x86_64"/>
     <domains enable_localSystem="true"/>
@@ -15,8 +13,6 @@
         <line choice="au"/>
         <line choice="clap"/>
         <line choice="neural"/>
-        <line choice="restore"/>
-        <line choice="sidon"/>
     </choices-outline>
     <choice id="vst3" title="VST3" description="Alfred as VST3 plug-in, for REAPER and most other hosts. Goes to /Library/Audio/Plug-Ins/VST3." start_selected="true">
         <pkg-ref id="com.dmajorsound.alfred.vst3"/>
@@ -27,19 +23,12 @@
     <choice id="clap" title="CLAP" description="Alfred as CLAP plug-in, for REAPER, Bitwig Studio and other hosts that support CLAP. Goes to /Library/Audio/Plug-Ins/CLAP." start_selected="true">
         <pkg-ref id="com.dmajorsound.alfred.clap"/>
     </choice>
-    <choice id="neural" title="Neural voice engine" description="The neural voice engine (DeepFilterNet3, real time) and the runtime the Enhance models need, shared by all formats (about 75 MB). Without them Alfred works with its classic engine only. Restore and Sidon need macOS 13 or newer." start_selected="true">
+    <!-- the neural voice engine is what cleans the voice (since 0.55), so it is always installed -->
+    <choice id="neural" title="Neural voice engine" description="The neural voice engine (DeepFilterNet3, real time), shared by all formats (about 9 MB). Alfred needs it to clean voices, so it is always installed." start_selected="true" enabled="false">
         <pkg-ref id="com.dmajorsound.alfred.support"/>
-    </choice>
-    <choice id="restore" title="Enhance model: Restore" description="Studio voice restoration, worked out when you render (about 36 MB). Needs the neural voice engine files. License: OpenRAIL (restore-LICENSE-OpenRAIL.txt is installed with it). You accepted it on the License page; switch this off if you do not want its terms." start_selected="true">
-        <pkg-ref id="com.dmajorsound.alfred.restore"/>
-    </choice>
-    <choice id="sidon" title="Enhance model: Sidon" description="Builds the voice anew in studio quality, worked out when you render; slow (about 300 MB). Needs the neural voice engine files. MIT License." start_selected="true">
-        <pkg-ref id="com.dmajorsound.alfred.sidon"/>
     </choice>
     <pkg-ref id="com.dmajorsound.alfred.vst3" version="VERSION" onConclusion="none">alfred-vst3.pkg</pkg-ref>
     <pkg-ref id="com.dmajorsound.alfred.au" version="VERSION" onConclusion="none">alfred-au.pkg</pkg-ref>
     <pkg-ref id="com.dmajorsound.alfred.clap" version="VERSION" onConclusion="none">alfred-clap.pkg</pkg-ref>
     <pkg-ref id="com.dmajorsound.alfred.support" version="VERSION" onConclusion="none">alfred-support.pkg</pkg-ref>
-    <pkg-ref id="com.dmajorsound.alfred.restore" version="VERSION" onConclusion="none">alfred-restore.pkg</pkg-ref>
-    <pkg-ref id="com.dmajorsound.alfred.sidon" version="VERSION" onConclusion="none">alfred-sidon.pkg</pkg-ref>
 </installer-gui-script>

@@ -6,7 +6,7 @@
 //   s / S           shift down / up           a / A      alt down / up
 //   k code          type a key                f n        draw n frames
 //   w file.png      write the last frame      g N        print parameter N
-//   i name value    plug-in info: neural, enh, enhon, update, upda, updb, updl, updprog, pend, state
+//   i name value    plug-in info: neural, update, upda, updb, updl, updprog
 //   t text          the update note's tooltip
 //   learn           a noise print is learned from the test signal (pmode 2)
 
@@ -179,10 +179,6 @@ int main(int argc, char** argv)
             s >> nm >> v;
             if (nm == "neural")
                 info.neural = (int)v;
-            else if (nm == "enh")
-                info.enhInstalled = (int)v;
-            else if (nm == "enhon")
-                info.enhOn = v >= 0.5;
             else if (nm == "update")
                 info.update = v >= 0.5;
             else if (nm == "upda")
@@ -193,10 +189,6 @@ int main(int argc, char** argv)
                 info.updDl = (int)v;
             else if (nm == "updprog")
                 info.updProg = v;
-            else if (nm == "pend")
-                info.enhPending = (int)v;
-            else if (nm == "state")
-                info.enhState = (int)v;
         }
         else if (c == "w")
         {

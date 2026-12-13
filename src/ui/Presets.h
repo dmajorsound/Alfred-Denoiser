@@ -2,7 +2,7 @@
 //
 // A preset sets only the sound: the three faders, solo, mute, delta, the thresholds, Enhance, Mode and Preserve
 // Transients. Everything a preset does not name goes back to its default. View, theme, the spectrum, the power
-// button, the engine switches (Neural, Enhance model) and a learned noise print are never touched.
+// button, and a learned noise print are never touched.
 //
 // The interface lists them in the preset menu, and the plug-in offers the same list to the host (programs).
 // Plain C++ without JUCE, so the interface, the plug-in and the tests share it.

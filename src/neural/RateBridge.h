@@ -1,12 +1,11 @@
-// Lets the 48 kHz networks run in a session at any other sample rate.
+// Lets the 48 kHz neural voice engine run in a session at any other sample rate.
 //
-// Both networks only know 48 kHz. At any other rate their input is converted to 48 kHz, and only what they change
-// is converted back: the original signal itself never goes through a conversion. When a network changes nothing
-// (switched off, warming up, Enhance at 0), the output is the input, bit for bit, delayed. Above what 48 kHz can
-// hold (24 kHz) a network changes nothing; that part of the sound stays with the classic engine.
+// The network only knows 48 kHz. At any other rate its input is converted to 48 kHz, and only what it changes is
+// converted back: the original signal itself never goes through a conversion. When the network changes nothing
+// (switched off, warming up), the output is the input, bit for bit, delayed. Above what 48 kHz can hold (24 kHz)
+// the network changes nothing; that part of the sound stays with the classic engine.
 //
 //   SincKernel     a windowed-sinc low-pass (Kaiser), read from a table; the basis of both conversions
-//   resampleBlock  converts a finished block (an Enhance window) from one rate to another, without a time shift
 //   VoiceAtRate    the neural voice engine at the session's rate, as a stream with a fixed delay. At 48 kHz it is the
 //                  engine itself, untouched.
 //
@@ -91,26 +90,6 @@ private:
 
     std::vector<double> table;
 };
-
-// Converts a whole block from rateIn to rateOut, centered (sample k of the output sits at time k / rateOut, as
-// sample i of the input sits at i / rateIn). Outside the block the signal counts as silent.
-inline void resampleBlock(const float* in, int nIn, double rateIn, float* out, int nOut, double rateOut)
-{
-    const SincKernel& k = SincKernel::get();
-    const double scale = SincKernel::kEdge * std::min(1.0, rateOut / rateIn);
-    auto src = [&](long long i)
-    {
-        return i >= 0 && i < nIn ? (double)in[i] : 0.0;
-    };
-    for (int i = 0; i < nOut; ++i)
-        out[i] = (float)k.read(src, (double)i * rateIn / rateOut, scale);
-}
-
-// The number of samples a block of n samples at rateIn has at rateOut.
-inline int resampledLength(int n, double rateIn, double rateOut)
-{
-    return (int)std::floor((double)n * rateOut / rateIn + 0.5);
-}
 
 // The neural voice engine (DfnVoice, or any class with its interface) at the session's sample rate.
 //

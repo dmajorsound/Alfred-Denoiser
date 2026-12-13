@@ -34,21 +34,11 @@ Quit your DAW, open the installer and click through. It puts Alfred into the com
 >
 > If your browser blocks the download, choose **Keep** in the download list.
 
-### New in 0.54
-- **Presets:** the **Preset** button above the spectrum opens a list of starting points for typical recordings (light cleanup, exterior and traffic, hum and air conditioning, drying the room, voice-over and ADR, field recordings, room tone). A preset sets the faders, thresholds, Enhance, Mode and Preserve Transients; your noise print, the view and the engine switches stay. The same list is in your DAW's preset menu.
-- **Every sample rate:** the **Neural** engine and **Restore / Sidon** now work at 44.1, 88.2, 96, 192 kHz and more, not only at 48 kHz. Alfred converts only for the networks (a few ms more delay outside 48 kHz); the rest of the sound stays at your session's rate. At 48 kHz nothing changes.
-
-### Enhance: Restore and Sidon (since 0.37)
-The **ENHANCE** button next to NEURAL chooses how the Enhance fader works: Classic, **Restore** or **Sidon**. The two new ones are networks that bring a voice closer to a studio recording. They need several seconds of audio at once and are **not real time**:
-- **Listening (since 0.39):** play a passage once. You hear it without the network while Alfred prepares it in the background (a red line at the bottom tells you). Play the same passage again and you hear the restored voice. Looping a passage works too.
-- **Rendering** (in REAPER: right-click the item, *Apply track/take FX to items as new take*, or Render) always includes it.
-
-With one of them chosen, Alfred's delay is 5 seconds longer; REAPER compensates for it. Voice mode, any sample rate (since 0.54).
-- **Restore** keeps the timing and character of the voice; the Enhance fader blends it in.
-- **Sidon** builds the voice anew. It is slow (about real time) and is either on or off.
-
-> [!NOTE]
-> Restore is under the OpenRAIL license. Whoever uses it, or audio made with it, agrees to its use restrictions: no unlawful, harmful, harassing or discriminating use. Both installers show the license and ask you to accept it before Restore is installed (since 0.38); the text is also installed next to the model (`restore-LICENSE-OpenRAIL.txt`). Sidon is under the MIT License.
+### New in 0.55
+- **One engine for voices:** Voice mode now always runs the neural engine (DeepFilterNet3, real time). It takes the noise down evenly, also under the voice, without the pumping and the "musical" noise of the classic engine. The **Neural** button is gone, there is nothing to switch. SFX mode keeps the classic engine, which leaves any sound that is not steady noise alone.
+- **Real time only:** **Restore** and **Sidon** are removed, and with them the **Enhance** model button, the 5-second delay, the "play it twice" preview and the Restore license page in the installers. The **Enhance** fader on the Expert tab works as before, in real time. The installers get much smaller (no ONNX Runtime, no models to download) and remove the files older versions installed.
+- **Your projects** open as before. Projects made with the classic engine in Voice mode now sound cleaner (neural), with 40 ms more delay that your DAW compensates; projects that used Restore or Sidon keep their Enhance amount with the real-time Enhance.
+- If the neural engine's files are ever missing, a red note at the bottom says so and the classic engine runs meanwhile.
 
 ### Uninstall
 - **Mac:** quit your DAW, open **Uninstall Alfred** in the .dmg (or `Alfred-DMGVER-mac-uninstall.pkg`) and click through (same Open Anyway as above if macOS complains).
