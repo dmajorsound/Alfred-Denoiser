@@ -103,7 +103,7 @@ int main(int argc, char** argv)
     AlfredView view;
     AlfredView::Input in;
     AlfredView::Info info;
-    info.version = "0.51 beta";
+    info.version = "0.56 beta";
     Canvas canvas;
     juce::Image img(juce::Image::ARGB, w, h, true, juce::SoftwareImageType());
     auto frame = [&]()
