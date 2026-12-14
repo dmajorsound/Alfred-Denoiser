@@ -1648,13 +1648,11 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     else
         upW = 0;
 
-    // something went wrong (ErrorLog.h): left of the update note (or of "dmajorsound.com") an amber dot that blinks
-    // every 0.7 s and how many errors and warnings are new. A click opens the log.
+    // something went seriously wrong (ErrorLog.h; only errors, warnings stay quiet): left of the update note (or of
+    // "dmajorsound.com") an amber dot that blinks every 0.7 s and how many errors are new. A click opens the log.
     if (info.logUnseen > 0)
     {
-        const std::string note = info.logUnseen == 1
-                                     ? std::string(info.logError ? "1 error" : "1 warning")
-                                     : fmt("%d %s", info.logUnseen, info.logError ? "errors" : "warnings");
+        const std::string note = info.logUnseen == 1 ? std::string("1 error") : fmt("%d errors", info.logUnseen);
         double nw = 0, nh = 0;
         c.measure(note, nw, nh);
         const double dr = 3.5 * usc;

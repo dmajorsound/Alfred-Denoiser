@@ -183,7 +183,6 @@ void AlfredEditor::frame_(bool forced)
     {
         auto& log = ErrorLog::get();
         info.logUnseen = log.unseen();
-        info.logError = log.unseenError();
         if (view.logOpen())
         {
             const auto all = log.list();

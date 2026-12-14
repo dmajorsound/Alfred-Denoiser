@@ -30,7 +30,7 @@ int main(int argc, char** argv)
 
         auto& log = ErrorLog::get();
         check(!ErrorLog::folder().getChildFile("running-999999.txt").exists(), "stale marker removed");
-        check(log.unseen() == 1 && log.unseenError(), "the crash counts as one unseen error");
+        check(log.unseen() == 1, "the crash counts as one unseen error");
         check(log.list().size() == 1 && log.list()[0].text.contains("REAPER"), "crash entry names the host");
 
         log.add(ErrorLog::kInfo, "Alfred loaded");
@@ -38,7 +38,7 @@ int main(int argc, char** argv)
         log.add(ErrorLog::kWarning, "slow");
         log.add(ErrorLog::kWarning, "slow");
         check(log.list().size() == 3, "a repeat within 10 s is written once");
-        check(log.unseen() == 2, "two unseen");
+        check(log.unseen() == 1, "warnings are written quietly: still one unseen");
 
         log.markSeen();
         check(log.unseen() == 0, "seen after opening");
@@ -55,7 +55,7 @@ int main(int argc, char** argv)
     {
         auto& log = ErrorLog::get();
         check(log.list().size() == 4, "the entries of the first process are read back");
-        check(log.unseen() == 1 && log.unseenError(), "only the entry after markSeen is unseen");
+        check(log.unseen() == 1, "only the error after markSeen is unseen");
         check(log.list().size() == 4, "the first process closed normally: no crash reported");
         log.clear();
         check(log.list().empty() && log.unseen() == 0, "clear empties the log");

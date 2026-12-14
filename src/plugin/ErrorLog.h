@@ -6,8 +6,9 @@
 //   Windows  %APPDATA%\dmajorsound\Alfred\Alfred-log.txt
 //   Linux    ~/.config/dmajorsound/Alfred/Alfred-log.txt
 //
-// Errors and warnings the user has not looked at yet make the footer show a blinking note; opening the log marks
-// them seen. Info lines (Alfred loaded, the session's rate) give support the context and never blink.
+// Only errors (serious problems: a crash, the neural engine missing, broken output) make the footer show a blinking
+// note, until the log is opened. Warnings (an overload, a failed download) and info lines (Alfred loaded, the
+// session's rate) are written quietly: they give support the context and never distract from the work.
 //
 // A crash can not be written down as it happens (Alfred lives in the host's process and must not take over its
 // crash handling). Instead each process leaves a marker file while it runs and removes it when it closes normally;
@@ -77,25 +78,16 @@ public:
         ++changes;
     }
 
-    // Errors and warnings newer than the last time the log was opened.
+    // Errors newer than the last time the log was opened. Only errors count (and make the footer note blink):
+    // warnings and info go into the log quietly, so they never distract from the work.
     int unseen() const
     {
         const juce::ScopedLock sl(lock);
         int n = 0;
         for (const auto& e : entries)
-            if (e.level >= kWarning && e.time > seenUntil)
+            if (e.level == kError && e.time > seenUntil)
                 ++n;
         return n;
-    }
-
-    // is any of the unseen ones an error (not only warnings)?
-    bool unseenError() const
-    {
-        const juce::ScopedLock sl(lock);
-        for (const auto& e : entries)
-            if (e.level == kError && e.time > seenUntil)
-                return true;
-        return false;
     }
 
     // The log was opened: everything in it counts as seen (also for the next session).

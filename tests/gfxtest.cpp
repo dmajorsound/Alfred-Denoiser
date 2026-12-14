@@ -9,7 +9,7 @@
 //   i name value    plug-in info: neural, update, upda, updb, updl, updprog
 //   t text          the update note's tooltip
 //   learn           a noise print is learned from the test signal (pmode 2)
-//   i logunseen n / i logerror 0|1     the error log note in the footer
+//   i logunseen n                      the error log note in the footer (unseen errors)
 //   log level when|text                adds an entry to the error log panel (newest first, as the editor fills it)
 
 #include "../src/ui/AlfredView.h"
@@ -210,8 +210,6 @@ int main(int argc, char** argv)
                 info.updProg = v;
             else if (nm == "logunseen")
                 info.logUnseen = (int)v;
-            else if (nm == "logerror")
-                info.logError = v >= 0.5;
         }
         else if (c == "w")
         {

@@ -95,10 +95,8 @@ public:
 
         std::string version; // "0.51 beta"
 
-        // error log: errors and warnings not yet seen (the footer note blinks while there are any), and whether one
-        // of them is an error
+        // error log: errors not yet seen (the footer note blinks while there are any; warnings stay quiet)
         int logUnseen = 0;
-        bool logError = false;
         // the log's entries, newest first; only filled while the log panel is open (see logOpen)
         struct LogLine
         {
