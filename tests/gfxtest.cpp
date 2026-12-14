@@ -9,6 +9,8 @@
 //   i name value    plug-in info: neural, update, upda, updb, updl, updprog
 //   t text          the update note's tooltip
 //   learn           a noise print is learned from the test signal (pmode 2)
+//   i logunseen n / i logerror 0|1     the error log note in the footer
+//   log level when|text                adds an entry to the error log panel (newest first, as the editor fills it)
 
 #include "../src/ui/AlfredView.h"
 #include "../src/dsp/AlfredDsp.h"
@@ -37,6 +39,10 @@ struct TestHost : AlfredView::Host
     void openManual() override { std::printf("open manual\n"); }
     void updateClick() override { std::printf("update click\n"); }
     void updateMenu() override { std::printf("update menu\n"); }
+    void logSeen() override { std::printf("log seen\n"); }
+    void logSave() override { std::printf("log save\n"); }
+    void logSend() override { std::printf("log send\n"); }
+    void logClear() override { std::printf("log clear\n"); }
 
     // the parameter values as the sound engine wants them (as AlfredProcessor::engineParams)
     AlfredDsp::Params params() const
@@ -157,6 +163,19 @@ int main(int argc, char** argv)
             for (int i = 0; i < n; ++i)
                 frame();
         }
+        else if (c == "log")
+        {
+            AlfredView::Info::LogLine l;
+            s >> l.level;
+            std::string rest;
+            std::getline(s, rest);
+            if (!rest.empty() && rest[0] == ' ')
+                rest.erase(0, 1);
+            const size_t bar = rest.find('|');
+            l.when = rest.substr(0, bar);
+            l.text = bar == std::string::npos ? std::string() : rest.substr(bar + 1);
+            info.log.push_back(l);
+        }
         else if (c == "learn")
         {
             host.engine.requestLearn = true;
@@ -189,6 +208,10 @@ int main(int argc, char** argv)
                 info.updDl = (int)v;
             else if (nm == "updprog")
                 info.updProg = v;
+            else if (nm == "logunseen")
+                info.logUnseen = (int)v;
+            else if (nm == "logerror")
+                info.logError = v >= 0.5;
         }
         else if (c == "w")
         {

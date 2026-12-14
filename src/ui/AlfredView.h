@@ -15,6 +15,7 @@
 #include <cstdint>
 #include <deque>
 #include <string>
+#include <vector>
 
 class AlfredDsp;
 
@@ -72,6 +73,12 @@ public:
         virtual void openManual() = 0;
         virtual void updateClick() = 0; // a click on the update note (download, or open the installer)
         virtual void updateMenu() = 0;  // a right-click on the update note
+
+        // the error log (ErrorLog.h)
+        virtual void logSeen() = 0;  // the log panel was opened: its entries count as seen
+        virtual void logSave() = 0;  // "Save as file": asks where, writes the log there
+        virtual void logSend() = 0;  // "Send to support": writes the log to the Desktop, opens a mail to support
+        virtual void logClear() = 0; // empties the log
     };
 
     // What the plug-in tells the view each frame.
@@ -87,6 +94,19 @@ public:
         std::string updTip; // the tooltip on the note
 
         std::string version; // "0.51 beta"
+
+        // error log: errors and warnings not yet seen (the footer note blinks while there are any), and whether one
+        // of them is an error
+        int logUnseen = 0;
+        bool logError = false;
+        // the log's entries, newest first; only filled while the log panel is open (see logOpen)
+        struct LogLine
+        {
+            int level = 0;    // 0 info, 1 warning, 2 error
+            std::string when; // "14 Dec 09:12"
+            std::string text;
+        };
+        std::vector<LogLine> log;
     };
 
     // The mouse and keyboard, as the editor collected them since the last frame.
@@ -114,6 +134,9 @@ public:
 
     // the window size at 100 %
     static constexpr int kWidth = 664, kHeight = 505;
+
+    // the error log panel is open (the editor then fills Info::log)
+    bool logOpen() const { return logPanel; }
 
 private:
     // ---- drawing helpers
@@ -147,6 +170,10 @@ private:
     double posOf(Host& h, int id) const;     // the fader position 0..1 of the current value
     static double valueAt(int id, double t); // the value at fader position t (0..1)
     std::string valueText(Host& h, int id) const;
+
+    // a text split into lines no wider than w (in the current font), at spaces; at most maxLines, the last one
+    // ending in "..." when the text is longer
+    std::vector<std::string> wrap(Canvas& c, const std::string& s, double w, int maxLines);
 
     // is the mouse inside a rectangle / a circle?
     bool in(double x, double y, double w, double h) const { return mx >= x && mx < x + w && my >= y && my < y + h; }
@@ -192,10 +219,13 @@ private:
     // ---- other state
     bool help = false;             // the help overlay is open
     bool presets = false;          // the preset menu is open
+    bool logPanel = false;         // the error log panel is open
     double meter[3] = { 0, 0, 0 }; // the meters' falling levels
 
     // the update note's place (from the frame before)
     double upX = 0, upY = 0, upW = 0, upH = 0;
+    // the error log note's place (from the frame before)
+    double lgX = 0, lgY = 0, lgW = 0, lgH = 0;
 
     double wantH = 0;
     int wantK = 0;

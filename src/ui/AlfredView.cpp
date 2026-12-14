@@ -231,6 +231,60 @@ std::string AlfredView::valueText(Host& h, int id) const
     return fmt("%s%.1f dB", v > 0 ? "+" : "", v);
 }
 
+// Splits a text at spaces into lines that fit w pixels in the current font. A word that is wider than a line on its
+// own gets a line of its own. Past maxLines the last line is cut and ends in "...".
+std::vector<std::string> AlfredView::wrap(Canvas& c, const std::string& s, double w, int maxLines)
+{
+    std::vector<std::string> lines;
+    std::string cur;
+    size_t i = 0;
+    bool cut = false;
+    while (i < s.size())
+    {
+        // the next word, with the space in front of it when the line already has text
+        const size_t j = s.find(' ', i);
+        const std::string word = s.substr(i, j == std::string::npos ? std::string::npos : j - i);
+        i = j == std::string::npos ? s.size() : j + 1;
+        if (word.empty())
+            continue;
+
+        const std::string next = cur.empty() ? word : cur + " " + word;
+        double tw = 0, th = 0;
+        c.measure(next, tw, th);
+        if (tw <= w || cur.empty())
+            cur = next;
+        else
+        {
+            lines.push_back(cur);
+            cur = word;
+            if ((int)lines.size() == maxLines)
+            {
+                cut = true;
+                break;
+            }
+        }
+    }
+    if (!cut && !cur.empty())
+        lines.push_back(cur);
+
+    // too long: the last line loses words until it fits with "..."
+    if (cut && !lines.empty())
+    {
+        std::string& last = lines.back();
+        for (;;)
+        {
+            double tw = 0, th = 0;
+            c.measure(last + " ...", tw, th);
+            const size_t sp = last.rfind(' ');
+            if (tw <= w || sp == std::string::npos)
+                break;
+            last.erase(sp);
+        }
+        last += " ...";
+    }
+    return lines;
+}
+
 // A vertical fader: a gray track, the travel from its rest position (0 dB, or 0 %) in the color col, small marks
 // at the rest position, and the handle with a line across it. al < 1 draws it faded (a muted part).
 void AlfredView::fader(Canvas& c, Host& h, int id, double cx, double y, double hgt, int col, double al, bool wide)
@@ -547,6 +601,7 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     //   27 theme   28 / 29 Voice / SFX   30 spectrum   31 Analyzer   32 spectrum bar   (33 was Neural)
     //   34 update note   (35 was the Enhance model)   36 help   37..39 inside the help panel   99 outside it
     //   42 preset button   70..79 the entries of the preset menu   98 outside it
+    //   43 error log note   44 "Error log" in the help panel   45..48 log panel buttons   49 inside it   96 outside
     //   40, 41, 50..54, 60, 61  the Expert faders (see AlfredView.h), 100 + id their values
     hover = 0;
     const bool on = P(pPower) >= 0.5;
@@ -733,6 +788,9 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     // right-click on it: the menu (download only, the download folder, what's new)
     if (hover == 34 && rpress && !help)
         host.updateMenu();
+    // the error log note sits in the footer too
+    if (info.logUnseen > 0 && lgW > 0 && in(lgX, lgY, lgW, lgH))
+        hover = 43;
 
     // the bar itself, with a triangle that points right (folded) or down (open), and its label
     c.color(cSURF);
@@ -1178,10 +1236,15 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     const double hbw = std::floor(118 * usc), hbh = std::floor(22 * usc), hbx = std::floor(hpx + 20 * usc),
                  hby = std::floor(hpy + hph - 20 * usc - hbh);
     const double hcw = std::floor(70 * usc), hcx = std::floor(hpx + hpw - 20 * usc - hcw);
+    const double hlw = std::floor(96 * usc), hlx = std::floor(hbx + hbw + 10 * usc); // "Error log"
     if (help)
     {
         // inside the panel only its own buttons react; Esc or a click outside closes it
-        hover = in(hbx, hby, hbw, hbh) ? 37 : in(hcx, hby, hcw, hbh) ? 38 : in(hpx, hpy, hpw, hph) ? 39 : 99;
+        hover = in(hbx, hby, hbw, hbh)   ? 37
+                : in(hlx, hby, hlw, hbh) ? 44
+                : in(hcx, hby, hcw, hbh) ? 38
+                : in(hpx, hpy, hpw, hph) ? 39
+                                         : 99;
 
         while (!input.keys.empty())
         {
@@ -1197,14 +1260,63 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
                 host.openManual();
                 help = false;
             }
+            else if (hover == 44)
+            {
+                help = false;
+                logPanel = true;
+                host.logSeen();
+            }
             else if (hover != 39)
                 help = false;
             press = false;
         }
     }
 
+    // the error log panel (drawn last, on top of everything), as large as the window allows above the hint line.
+    // While it is open only its buttons react; Esc or a click outside closes it.
+    const double lpw = std::floor(560 * usc), lpy = std::floor(46 * usc),
+                 lph = std::floor(std::max(150 * usc, std::min(250 * usc, yf - 8 * usc - lpy))),
+                 lpx = std::floor(ox + 8 * usc + (664 * usc - lpw) / 2);
+    const double lbh = std::floor(22 * usc), lby = std::floor(lpy + lph - 16 * usc - lbh);
+    const double lb1w = std::floor(124 * usc), lb1x = std::floor(lpx + 20 * usc);             // Send to support
+    const double lb2w = std::floor(104 * usc), lb2x = std::floor(lb1x + lb1w + 10 * usc);     // Save as file
+    const double lb3w = std::floor(64 * usc), lb3x = std::floor(lb2x + lb2w + 10 * usc);      // Clear
+    const double lb4w = std::floor(70 * usc), lb4x = std::floor(lpx + lpw - 20 * usc - lb4w); // Close
+    if (logPanel && !help)
+    {
+        hover = in(lb1x, lby, lb1w, lbh)   ? 45
+                : in(lb2x, lby, lb2w, lbh) ? 46
+                : in(lb3x, lby, lb3w, lbh) ? 47
+                : in(lb4x, lby, lb4w, lbh) ? 48
+                : in(lpx, lpy, lpw, lph)   ? 49
+                                           : 96;
+
+        while (!input.keys.empty())
+        {
+            if (input.keys.front() == 27)
+                logPanel = false;
+            input.keys.pop_front();
+        }
+
+        if (press)
+        {
+            if (hover == 45)
+                host.logSend();
+            else if (hover == 46)
+                host.logSave();
+            else if (hover == 47)
+                host.logClear();
+            else if (hover != 49)
+                logPanel = false;
+            press = false;
+        }
+        // new entries while it is open count as seen as well
+        if (logPanel && info.logUnseen > 0)
+            host.logSeen();
+    }
+
     // the preset menu (drawn last, on top): while it is open only its entries react; Esc or a click outside closes it
-    if (presets && !help)
+    if (presets && !help && !logPanel)
     {
         hover = 98;
         if (in(pmx, pmy, pmw, pmh))
@@ -1400,6 +1512,11 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
             presets = true;
         else if (hover == 34)
             host.updateClick();
+        else if (hover == 43)
+        {
+            logPanel = true;
+            host.logSeen();
+        }
         else if (hover == 32)
         {
             // open the spectrum display or fold it away. The analyzer stays as it is: off, unless switched on in the
@@ -1531,6 +1648,36 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     else
         upW = 0;
 
+    // something went wrong (ErrorLog.h): left of the update note (or of "dmajorsound.com") an amber dot that blinks
+    // every 0.7 s and how many errors and warnings are new. A click opens the log.
+    if (info.logUnseen > 0)
+    {
+        const std::string note = info.logUnseen == 1
+                                     ? std::string(info.logError ? "1 error" : "1 warning")
+                                     : fmt("%d %s", info.logUnseen, info.logError ? "errors" : "warnings");
+        double nw = 0, nh = 0;
+        c.measure(note, nw, nh);
+        const double dr = 3.5 * usc;
+        const double right = upW > 0 ? upX - 10 * usc : dmx - 14 * usc; // where the note ends
+        const double tx = std::floor(right - nw), dx = tx - std::floor(4 * usc) - dr, dy = fcy;
+        const int amber = dark ? 0xF0B54A : 0xE29A2E;
+        c.color(amber);
+        c.circle(dx, dy, dr, ((long long)std::floor(tNow / 0.7) % 2) == 0 || hover == 43);
+        c.color(dark ? 0xF0B54A : 0xA8650F);
+        c.x = tx;
+        c.y = std::floor(fcy - nh / 2);
+        c.text(note);
+        if (hover == 43)
+            c.rect(tx, std::floor(fcy + nh / 2), nw, std::max(1.0, std::floor(usc)));
+
+        lgX = std::floor(dx - dr - 4 * usc);
+        lgY = std::floor(fcy - 9 * usc);
+        lgW = std::floor(tx + nw + 4 * usc) - lgX;
+        lgH = std::floor(18 * usc);
+    }
+    else
+        lgW = 0;
+
     c.color(cMUTED);
     c.x = dmx;
     c.y = std::floor(fcy - dh / 2);
@@ -1585,7 +1732,19 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
         tip = tipS.c_str();
     }
     else if (h == 36)
-        tip = "Help: what the controls do, and a link to the manual.";
+        tip = "Help: what the controls do, a link to the manual, and the error log.";
+    else if (h == 43)
+        tip = "Something went wrong. Click to see the error log and send it to support.";
+    else if (h == 44)
+        tip = "Error log: what went wrong in Alfred, to save or send to support.";
+    else if (h == 45)
+        tip = "Saves the log to your Desktop and opens a mail to support@dmajorsound.com. Attach the file.";
+    else if (h == 46)
+        tip = "Saves the log as a text file where you choose.";
+    else if (h == 47)
+        tip = "Empties the log.";
+    else if (h == 48 || h == 49 || h == 96)
+        tip = "Esc or a click outside closes the log.";
     else if (h == 42)
         tip = "Presets: starting points for typical recordings. They set the sound; the noise print stays.";
     else if (h >= 70 && h < 70 + AlfredPresets::kCount)
@@ -1686,7 +1845,84 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
 
         c.font(7);
         button(c, hbx, hby, hbw, hbh, true, hover == 37, "Read manual");
+        button(c, hlx, hby, hlw, hbh, false, hover == 44, "Error log");
         button(c, hcx, hby, hcw, hbh, false, hover == 38, "Close");
+    }
+
+    // ---- error log panel, on top of a darkened window: the newest entries first, each with a dot for its level
+    // (red error, amber warning, gray info), its time and its text over up to two lines
+    if (logPanel && !help)
+    {
+        c.color(0x000000, 0.35);
+        c.rect(0, 0, gw, std::floor(fcy - 20 * usc));
+        c.color(cSURF);
+        rrect(c, lpx, lpy, lpw, lph, 8 * usc, true);
+        c.color(cBORD);
+        rrect(c, lpx, lpy, lpw, lph, 8 * usc, false);
+
+        c.font(5);
+        c.color(cTEXT);
+        c.x = lpx + 20 * usc;
+        c.y = lpy + 16 * usc;
+        c.text("Error log");
+        c.font(8);
+        c.color(cMUTED);
+        c.x = lpx + 20 * usc;
+        c.y = lpy + 38 * usc;
+        c.text("Nothing is sent by itself. The file holds no names; your mail program asks before anything goes out.");
+
+        // the entries, as many as fit above the buttons
+        const double tx = lpx + 112 * usc, tw = lpx + lpw - 20 * usc - tx, rowH = std::floor(15 * usc);
+        const double top = std::floor(lpy + 60 * usc), bottom = lby - 10 * usc;
+        double y = top;
+        c.font(3);
+        if (info.log.empty())
+        {
+            c.color(cDIM);
+            c.x = lpx + 20 * usc;
+            c.y = y;
+            c.text("The log is empty: nothing has gone wrong.");
+        }
+        int shown = 0;
+        for (const auto& e : info.log)
+        {
+            const auto lines = wrap(c, e.text, tw, 2);
+            if (y + rowH * (double)lines.size() > bottom)
+                break;
+            const int dot = e.level == 2   ? (dark ? 0xF07A72 : 0xD24A50)
+                            : e.level == 1 ? (dark ? 0xF0B54A : 0xE29A2E)
+                                           : cDIM;
+            c.color(dot);
+            c.circle(lpx + 24 * usc, y + rowH * 0.5, 3 * usc, true);
+            c.color(cMUTED);
+            c.x = lpx + 34 * usc;
+            c.y = y;
+            c.text(e.when);
+            c.color(e.level == 0 ? cMUTED : cTEXT);
+            for (const auto& l : lines)
+            {
+                c.x = tx;
+                c.y = y;
+                c.text(l);
+                y += rowH;
+            }
+            y += std::floor(3 * usc);
+            ++shown;
+        }
+        if (shown < (int)info.log.size())
+        {
+            c.color(cDIM);
+            c.x = tx;
+            c.y = std::min(y, bottom - rowH + 6 * usc);
+            c.font(8);
+            c.text(fmt("... and %d older entries. Save the file to see them all.", (int)info.log.size() - shown));
+        }
+
+        c.font(7);
+        button(c, lb1x, lby, lb1w, lbh, true, hover == 45, "Send to support");
+        button(c, lb2x, lby, lb2w, lbh, false, hover == 46, "Save as file");
+        button(c, lb3x, lby, lb3w, lbh, false, hover == 47, "Clear");
+        button(c, lb4x, lby, lb4w, lbh, false, hover == 48, "Close");
     }
 
     // ---- preset menu, below its button, on top of everything

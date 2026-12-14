@@ -4,6 +4,8 @@
 #include "PluginEditor.h"
 #include "../ui/Presets.h"
 
+#include <cmath>
+
 namespace
 {
     // "A|B|C" as a list of choices
@@ -144,24 +146,61 @@ void AlfredProcessor::loadNeural()
 #endif
 
     // the first folder with the DeepFilterNet3 weights
+    juce::String problems;
     for (const auto& d : dirs)
     {
         const juce::File model = d.getChildFile("deepfilternet3_48k.bin");
         if (!model.existsAsFile())
             continue;
         std::string error;
-        if ((dfnModel = DfnModel::load(model.getFullPathName().toStdString(), error)) != nullptr)
+        try
         {
-            neural = std::make_unique<DfnVoice>(dfnModel);
-            return;
+            dfnModel = DfnModel::load(model.getFullPathName().toStdString(), error);
+            if (dfnModel != nullptr)
+            {
+                neural = std::make_unique<DfnVoice>(dfnModel);
+                return;
+            }
         }
+        catch (const std::exception& e)
+        {
+            dfnModel = nullptr;
+            error = e.what();
+        }
+        problems << " " << model.getFullPathName() << " could not be read (" << juce::String(error) << ").";
     }
+
+    // not found, or not readable: Voice mode runs the classic engine, and the log says why
+    ErrorLog::get().add(ErrorLog::kError,
+                        "Neural engine files are missing or damaged: Voice mode runs the classic engine. Please "
+                        "reinstall Alfred." +
+                            problems);
 }
 
 // Sets everything up for a sample rate and block size: the engines, the buffers, and the latency.
 void AlfredProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 {
-    loadNeural(); // before the lock: loading the model takes a moment
+    // the log notes the session's rate and block size (support needs them to make sense of an error)
+    if ((int)sampleRate != loggedRate || samplesPerBlock != loggedBlock)
+    {
+        loggedRate = (int)sampleRate;
+        loggedBlock = samplesPerBlock;
+        ErrorLog::get().add(ErrorLog::kInfo, juce::String("Alfred ") + JucePlugin_VersionString + " (" +
+                                                 getWrapperTypeDescription(wrapperType) + ") in " +
+                                                 juce::PluginHostType().getHostDescription() + ": " +
+                                                 juce::String(loggedRate) + " Hz, " + juce::String(loggedBlock) +
+                                                 " samples per block.");
+    }
+    blockSize = samplesPerBlock;
+
+    try
+    {
+        loadNeural(); // before the lock: loading the model takes a moment
+    }
+    catch (const std::exception& e)
+    {
+        ErrorLog::get().add(ErrorLog::kError, juce::String("Loading the neural engine failed: ") + e.what());
+    }
 
     const juce::SpinLock::ScopedLockType lock(stateLock);
     syncParamsFromHost();
@@ -285,6 +324,8 @@ AlfredDsp::Params AlfredProcessor::engineParams(bool power) const
 // the power button and the host's bypass.
 void AlfredProcessor::handleAsyncUpdate()
 {
+    logFaults();
+
     const int lat = pendingLatency.exchange(-1);
     if (lat >= 0 && lat != getLatencySamples())
         setLatencySamples(lat);
@@ -311,6 +352,42 @@ void AlfredProcessor::handleAsyncUpdate()
     }
 }
 
+// Message thread: writes what the audio thread counted to the error log. An overload is written once at least 4
+// blocks were late, and at most once a minute (it tends to come in runs); broken output each time it happens again
+// after 10 seconds.
+void AlfredProcessor::logFaults()
+{
+    const int bad = faultNonFinite.exchange(0);
+    if (bad > 0)
+        ErrorLog::get().add(ErrorLog::kError, "The output had invalid samples (NaN or infinite) in " +
+                                                  juce::String(bad) +
+                                                  " block(s); Alfred silenced them. Please send this log.");
+
+    const double now = juce::Time::getMillisecondCounterHiRes();
+    if (faultOverload.load() >= 4 && now - lastOverloadLog > 60000.0)
+    {
+        const int slow = faultOverload.exchange(0);
+        lastOverloadLog = now;
+        ErrorLog::get().add(ErrorLog::kWarning,
+                            "Alfred took longer than real time for " + juce::String(slow) + " block(s) at " +
+                                juce::String((int)srate) + " Hz, " + juce::String(blockSize) +
+                                " samples: the computer is overloaded, audio may drop out. A larger buffer helps.");
+    }
+}
+
+// For the error log's report: one line each, no paths and no names.
+juce::String AlfredProcessor::aboutText() const
+{
+    juce::String s;
+    s << "Alfred " << JucePlugin_VersionString << " (" << getWrapperTypeDescription(wrapperType) << ")\n";
+    s << "Host: " << juce::PluginHostType().getHostDescription() << "\n";
+    s << "Session: " << (int)srate << " Hz, " << blockSize << " samples per block, latency " << getLatencySamples()
+      << " samples\n";
+    s << "Neural engine: " << (extNeural.load() == 1 ? "ready" : "files missing") << "\n";
+    s << "Mode: " << (values[20] >= 0.5 ? "SFX" : "Voice") << "\n";
+    return s;
+}
+
 // =====================================================================================================================
 // Audio
 // =====================================================================================================================
@@ -319,6 +396,7 @@ void AlfredProcessor::handleAsyncUpdate()
 template <typename T>
 void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
 {
+    const juce::int64 t0 = juce::Time::getHighResolutionTicks(); // for the overload check at the end
     const juce::SpinLock::ScopedLockType lock(stateLock);
     const int n = buffer.getNumSamples();
     const int nch = juce::jmin(2, getTotalNumInputChannels());
@@ -409,6 +487,40 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
     // any extra output channels stay silent
     for (int ch = nch; ch < buffer.getNumChannels(); ++ch)
         buffer.clear(ch, 0, n);
+
+    // ---- faults for the error log. Invalid samples (which would be a bug) never reach the host: the block is
+    // silenced. A block that took longer than its own duration means the computer can not keep up (only counted
+    // in real time; an offline render may take as long as it likes).
+    bool finite = true;
+    for (int ch = 0; ch < nch && finite; ++ch)
+    {
+        const T* p = buffer.getReadPointer(ch);
+        for (int i = 0; i < n; ++i)
+            if (!std::isfinite((double)p[i]))
+            {
+                finite = false;
+                break;
+            }
+    }
+    bool report = false;
+    if (!finite)
+    {
+        buffer.clear();
+        report = faultNonFinite.fetch_add(1) == 0;
+    }
+    if (!isNonRealtime() && n > 0)
+    {
+        const double took = juce::Time::highResolutionTicksToSeconds(juce::Time::getHighResolutionTicks() - t0);
+        if (took > (double)n / srate)
+        {
+            // a single slow block (the first after a start, the system busy for a moment) is no fault: the message
+            // thread hears of the 4th, and again every 500 (it writes at most one a minute)
+            const int before = faultOverload.fetch_add(1);
+            report = report || before == 3 || (before > 3 && before % 500 == 0);
+        }
+    }
+    if (report)
+        triggerAsyncUpdate();
 
     // a changed delay is reported from the message thread
     const int lat = dsp.latency() + neuralLatency();
@@ -521,11 +633,12 @@ void AlfredProcessor::getStateInformation(juce::MemoryBlock& dest)
 void AlfredProcessor::setStateInformation(const void* data, int size)
 {
     juce::MemoryInputStream in(data, (size_t)size, false);
-    if (size < 12 || (uint32_t)in.readInt() != kStateMagic)
+    if (size < 12 || (uint32_t)in.readInt() != kStateMagic || in.readInt() < 1)
+    {
+        ErrorLog::get().add(ErrorLog::kWarning, "The project's saved Alfred settings could not be read (" +
+                                                    juce::String(size) + " bytes); the current settings stay.");
         return;
-    const int ver = in.readInt();
-    if (ver < 1)
-        return;
+    }
 
     const int ns = in.readInt();
     std::vector<std::pair<int, double>> vals;

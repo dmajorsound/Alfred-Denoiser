@@ -2,7 +2,7 @@
 //
 // It collects mouse and keys into AlfredView::Input, runs a frame of the view on a timer into an off-screen image,
 // and shows that image. It also answers the view's requests (AlfredView::Host): parameters, the noise print, the
-// manual, and the update note.
+// manual, the update note and the error log.
 
 #pragma once
 
@@ -13,6 +13,7 @@
 #include "../ui/Canvas.h"
 #include "UpdateCheck.h"
 #include "UpdateDownload.h"
+#include "ErrorLog.h"
 
 class AlfredEditor : public juce::AudioProcessorEditor, private juce::Timer, private AlfredView::Host
 {
@@ -64,6 +65,15 @@ private:
     void updateMenu() override;           // its right-click menu
     juce::String updateTip(int a, int b); // the text under the mouse for the note
 
+    // the error log (ErrorLog.h): see AlfredView::Host
+    void logSeen() override { ErrorLog::get().markSeen(); }
+    void logSave() override;
+    void logSend() override;
+    void logClear() override { ErrorLog::get().clear(); }
+    juce::File writeLog(const juce::File& file); // writes the log's report; returns the file, or {} when it failed
+    static juce::String logFileName();           // "Alfred-log-2026-12-14-0912.txt"
+    int lastUpdDl = 0;                           // the update download's state in the last frame
+
     // ---- state
     AlfredProcessor& proc;
     AlfredView view;
@@ -77,6 +87,7 @@ private:
     int updA = 0, updB = 0;                               // its version number, as A.B
     juce::String updPage;                                 // its release page
     std::unique_ptr<juce::FileChooser> folderChooser;     // choosing the download folder (kept alive while open)
+    std::unique_ptr<juce::FileChooser> logChooser;        // choosing where the log is saved
     int buttons = 0;                                      // mouse buttons held: 1 left, 2 right
     float lastScale = 1.0f;                               // the screen's pixel density (physical pixels per point)
 

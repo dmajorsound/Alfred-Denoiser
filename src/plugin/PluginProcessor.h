@@ -18,6 +18,7 @@
 #include "../dsp/AlfredDsp.h"
 #include "../neural/VoiceFront.h"
 #include "../neural/RateBridge.h"
+#include "ErrorLog.h"
 
 #include <array>
 #include <atomic>
@@ -96,6 +97,9 @@ public:
 
     juce::SpinLock stateLock; // held by the audio thread; state save/load takes it too
 
+    // What the error log's report says about this plug-in: version, format, host, rate and block size, engine.
+    juce::String aboutText() const;
+
 private:
     // the audio path for float and double buffers
     template <typename T>
@@ -166,6 +170,14 @@ private:
     std::unique_ptr<VoiceFront<VoiceAtRate<DfnVoice>>> front; // ... in front of the classic engine
     std::vector<float> nIn[2];                                // a block of input for the network, per channel
     std::vector<double> nCore[2]; // what the network hands to the classic engine, per channel
+
+    // ---- faults the audio thread noticed; it only counts them, the message thread writes them to the error log
+    void logFaults();
+    std::atomic<int> faultNonFinite{ 0 }; // blocks whose output had NaN or infinite samples (silenced)
+    std::atomic<int> faultOverload{ 0 };  // blocks that took longer than real time to process
+    double lastOverloadLog = -1.0e9;      // when the last overload was written (milliseconds)
+    int loggedRate = 0, loggedBlock = 0;  // the rate and block size last written to the log
+    int blockSize = 0;
 
     // ---- latency: changes are reported to the host from the message thread
     std::atomic<int> pendingLatency{ -1 };

@@ -179,6 +179,29 @@ void AlfredEditor::frame_(bool forced)
             v = v.dropLastCharacters(2);
         info.version = (v + " beta").toStdString();
     }
+    // the error log: how many errors and warnings are new, and its entries while its panel is open
+    {
+        auto& log = ErrorLog::get();
+        info.logUnseen = log.unseen();
+        info.logError = log.unseenError();
+        if (view.logOpen())
+        {
+            const auto all = log.list();
+            for (auto it = all.rbegin(); it != all.rend(); ++it)
+                info.log.push_back(
+                    { it->level, juce::Time(it->time).formatted("%d %b %H:%M").toStdString(), it->text.toStdString() });
+        }
+    }
+
+    // a failed update download goes into the log as well
+    {
+        juce::String err;
+        const int dl = UpdateDownload::get().status(nullptr, nullptr, &err);
+        if (dl == UpdateDownload::kFailed && lastUpdDl != UpdateDownload::kFailed)
+            ErrorLog::get().add(ErrorLog::kWarning, "The update download failed: " + err);
+        lastUpdDl = dl;
+    }
+
     if (updFound)
     {
         info.update = true;
@@ -419,4 +442,79 @@ void AlfredEditor::updateMenu()
                                                              });
                         }
                     });
+}
+
+// =====================================================================================================================
+// Error log
+// =====================================================================================================================
+
+// A file name with the date and time, so a second log never overwrites the first.
+juce::String AlfredEditor::logFileName()
+{
+    return "Alfred-log-" + juce::Time::getCurrentTime().formatted("%Y-%m-%d-%H%M") + ".txt";
+}
+
+// Writes the log's report (system, host, session, every entry) to a file.
+juce::File AlfredEditor::writeLog(const juce::File& file)
+{
+    if (!file.replaceWithText(ErrorLog::get().report(proc.aboutText()), false, false, "\n"))
+    {
+        ErrorLog::get().add(ErrorLog::kWarning, "The log could not be saved to " + file.getFullPathName());
+        return {};
+    }
+    return file;
+}
+
+// "Save as file": a save dialog that starts on the Desktop.
+void AlfredEditor::logSave()
+{
+    const juce::File start =
+        juce::File::getSpecialLocation(juce::File::userDesktopDirectory).getChildFile(logFileName());
+    logChooser = std::make_unique<juce::FileChooser>("Alfred: save the error log", start, "*.txt");
+    juce::Component::SafePointer<AlfredEditor> self(this);
+    logChooser->launchAsync(juce::FileBrowserComponent::saveMode | juce::FileBrowserComponent::canSelectFiles |
+                                juce::FileBrowserComponent::warnAboutOverwriting,
+                            [self](const juce::FileChooser& fc)
+                            {
+                                const juce::File r = fc.getResult();
+                                if (self != nullptr && r != juce::File())
+                                    if (self->writeLog(r.withFileExtension("txt")) != juce::File())
+                                        r.withFileExtension("txt").revealToUser();
+                            });
+}
+
+// "Send to support": the log goes to the Desktop and is shown in the Finder / Explorer, and the mail program opens
+// a new mail to support@dmajorsound.com. A mail link can not carry a file, so the mail asks to attach it, and its
+// text already holds the latest errors and warnings (enough for support if the file is forgotten). Nothing is sent
+// until the user sends the mail.
+void AlfredEditor::logSend()
+{
+    const juce::File f =
+        writeLog(juce::File::getSpecialLocation(juce::File::userDesktopDirectory).getChildFile(logFileName()));
+    if (f != juce::File())
+        f.revealToUser();
+
+    // the latest errors and warnings, newest last, kept short (a mail link has a length limit)
+    juce::StringArray recent;
+    const auto all = ErrorLog::get().list();
+    for (auto it = all.rbegin(); it != all.rend() && recent.size() < 8; ++it)
+        if (it->level >= ErrorLog::kWarning)
+            recent.insert(0, ErrorLog::lineOf(*it).substring(0, 220));
+
+    juce::String v(JucePlugin_VersionString);
+    if (v.endsWith(".0"))
+        v = v.dropLastCharacters(2);
+    const juce::String subject = "Alfred " + v + " beta: error log";
+    juce::String body;
+    body << "Hello,\n\nsomething went wrong in Alfred.\n\n";
+    if (f != juce::File())
+        body << "Please attach the file " << f.getFileName() << " from your Desktop before sending.\n\n";
+    body << "What I was doing when it happened:\n\n\n";
+    body << "--- " << juce::PluginHostType().getHostDescription() << ", " << juce::SystemStats::getOperatingSystemName()
+         << " ---\n";
+    body << recent.joinIntoString("\n");
+
+    const juce::String mail = "mailto:support@dmajorsound.com?subject=" + juce::URL::addEscapeChars(subject, true) +
+                              "&body=" + juce::URL::addEscapeChars(ErrorLog::anonymize(body), true);
+    juce::Process::openDocument(mail, {});
 }

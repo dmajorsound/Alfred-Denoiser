@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 3.22)
 
-project(Alfred VERSION 0.55.0 LANGUAGES C CXX)
+project(Alfred VERSION 0.56.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -49,6 +49,7 @@ juce_add_plugin(Alfred
 target_sources(Alfred PRIVATE
     src/plugin/PluginProcessor.cpp
     src/plugin/PluginEditor.cpp
+    src/plugin/ErrorLogProcess.cpp
     src/dsp/AlfredDsp.cpp
     src/ui/AlfredView.cpp
     src/ui/Canvas.cpp
@@ -102,6 +103,13 @@ if(ALFRED_TESTS)
     target_include_directories(AlfredGfxTest PRIVATE src/core)
     target_compile_definitions(AlfredGfxTest PRIVATE WDL_FFT_REALSIZE=8 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(AlfredGfxTest PRIVATE AlfredFonts juce::juce_graphics juce::juce_recommended_config_flags)
+
+    # the error log on its own: its file, the crash markers, seen / unseen, and the report without names
+    juce_add_console_app(AlfredLogTest PRODUCT_NAME "AlfredLogTest")
+    target_sources(AlfredLogTest PRIVATE tests/logtest.cpp src/plugin/ErrorLogProcess.cpp)
+    target_include_directories(AlfredLogTest PRIVATE src/plugin)
+    target_compile_definitions(AlfredLogTest PRIVATE JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
+    target_link_libraries(AlfredLogTest PRIVATE juce::juce_core juce::juce_recommended_config_flags)
 endif()
 
 # ---- the update download, tested by the GitHub build on macOS and Windows before anything is published:

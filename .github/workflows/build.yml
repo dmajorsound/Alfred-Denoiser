@@ -16,10 +16,10 @@ on:
         default: ""
 
 env:
-  VERSION: "0.55 beta"        # shown in the installers
-  FILEVER: "0.55_beta"        # used in the file names
-  PKGVER: "0.55.0"            # numeric version for the macOS package receipts
-  DMGVER: "0.55-beta"
+  VERSION: "0.56 beta"        # shown in the installers
+  FILEVER: "0.56_beta"        # used in the file names
+  PKGVER: "0.56.0"            # numeric version for the macOS package receipts
+  DMGVER: "0.56-beta"
 
 jobs:
   engine-check:
