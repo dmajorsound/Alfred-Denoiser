@@ -9,6 +9,12 @@
 //   speech  the voice as the network hears it
 //   dry     the unprocessed input
 
+// Why DeepFilterNet3 in plain C++ (2026-11-26, 0.48): rebuilt from the official weights without a runtime library;
+// about 12 times faster than real time on one core, 40 ms delay instead of 60, identical results for any block size. It
+// replaced DPDFNet (0.31, run through ONNX Runtime), which was removed for good on 2026-12-10.
+// Why it is the only engine in Voice mode (2026-12-13, 0.55, Bernd's decision): he found Voice mode without it unusable
+// (strong artifacts). SFX keeps the classic engine because the network only knows speech.
+
 #pragma once
 
 #include <complex>

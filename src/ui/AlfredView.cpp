@@ -548,6 +548,8 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     }
     else
     {
+        // Why (2026-11-28, 0.51 new look; Bernd's standing rule): light mode is pure white, never gray or beige (no "AI
+        // look").
         cBG = 0xFFFFFF;
         cSURF = 0xF7F8F9;
         cBORD = 0xD3D7DC;
@@ -610,6 +612,8 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     c.color(cBG);
     c.rect(0, 0, gw, gh);
 
+    // Why built-in fonts (2026-11-23 Liberation Sans; since 2026-11-28, 0.51, Mulish + Red Hat Mono, both OFL): the
+    // layout is the same on Mac and Windows whatever fonts the system has.
     // Mulish for all text (semibold for headings), Red Hat Mono for numbers.
     //   1 the name "Alfred"   2 labels   3 small notes   4 part names   5 help title   6, 7 small headings
     //   8 hints   9 footer   10 the parts' values   11 small numbers
@@ -626,6 +630,8 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     c.defineFont(11, true, std::floor(10 * usc), false);
 
     // ---- header
+    // Why (2026-11-26, 0.45 and 0.46): first the Alfred icon top left, then the bow tie alone as the mark, larger,
+    // drawn as shapes.
     // the Alfred mark top left: the bow tie, drawn as shapes so it stays sharp at any size, with the blue dot in the
     // knot
     {
@@ -770,6 +776,7 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     if (in(sx, fby, sw, fbh))
         hover = 32;
 
+    // Why (2026-12-13, 0.55): with the Neural and Enhance-model buttons gone, the preset button moved to the right end.
     // the preset button at the right end of the bar; its menu opens below it. (Until 0.54 the Enhance model and
     // Neural buttons sat to its right; since 0.55 Voice mode always runs the neural engine and Enhance is always
     // the real-time one, so there is nothing left to switch.)
@@ -1576,6 +1583,9 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     lbPrev = lb;
     hoverPrev = hover;
 
+    // Why (Bernd's rule for all his tools; dmajorsound mark in the corner since 2026-11-25, 0.33): the same footer in
+    // every dmajorsound tool: a line above it, the version info left ("developed with AI assistance"),
+    // "dmajorsound.com" next to the dmajorsound logo right.
     // ---- footer (the same in every dmajorsound plug-in): what the control under the mouse does, a dividing line,
     // below it the version on the left and dmajorsound.com in the right corner
     c.color(dark ? cHAIR : cBORD);
@@ -1648,6 +1658,7 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
     else
         upW = 0;
 
+    // Why only errors (2026-12-14, 0.56, Bernd): blink only for serious problems, never distract while working.
     // something went seriously wrong (ErrorLog.h; only errors, warnings stay quiet): left of the update note (or of
     // "dmajorsound.com") an amber dot that blinks every 0.7 s and how many errors are new. A click opens the log.
     if (info.logUnseen > 0)
@@ -1797,6 +1808,8 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
         tip = "Enhance: a close studio voice. Evens the tone and the words, and takes the room down (Voice mode).";
     else if (!on)
         tip = "Bypassed.";
+    // Why (2026-12-13, 0.55): Voice mode has no engine switch any more, so a missing network is said in red, and the
+    // classic engine keeps working.
     // the neural engine's files are missing (a broken install): Voice mode runs the classic engine, say so in red
     else if (info.neural == 2 && !sfx)
     {
@@ -1811,6 +1824,8 @@ void AlfredView::frame(Canvas& c, int gw, int gh, Input& input, Host& host, cons
         tip = "Double-click resets a fader, Shift moves it in fine steps, click a number to type it.";
     c.text(tip);
 
+    // Why (2026-11-26, 0.49): a short help behind the ? button, and READ MANUAL opens the manual on dmajorsound.com.
+    // Since 0.56 it also opens the error log.
     // ---- help panel, on top of a darkened window
     if (help)
     {

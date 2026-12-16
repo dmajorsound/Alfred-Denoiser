@@ -8,6 +8,8 @@
 // rest is split at 350 Hz (a 2nd-order low-pass; the high part is what the low-pass leaves) and both parts wait in
 // ring buffers until post() mixes them back.
 //
+// Why the gentler cut below 350 Hz (2026-11-25, 0.31, the first neural engine): so the lows of a voice stay full.
+//
 // Switching the network on or off fades over 5 ms; level changes of the rest glide over 10 ms.
 
 #pragma once

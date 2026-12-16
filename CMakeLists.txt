@@ -67,6 +67,8 @@ target_compile_definitions(Alfred PUBLIC
 
 # The sound engine's arithmetic must stay exactly as written (no fused multiply-add): the same render on every
 # machine and in every version, to the last bit.
+# Why (2026-11-23, 0.27; kept in the 0.51 rewrite): it keeps renders bit-identical to the original JSFX, and lets the
+# CI job "Sound engine unchanged" prove that a code change did not change the sound.
 if(MSVC)
     set_source_files_properties(src/dsp/AlfredDsp.cpp src/core/fft.c PROPERTIES COMPILE_OPTIONS "/fp:precise")
 else()

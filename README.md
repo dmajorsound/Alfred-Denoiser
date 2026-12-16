@@ -25,6 +25,10 @@ it. C++ is formatted with `clang-format` and the `.clang-format` file in the rep
 `clang-format -i` on a file before committing); the Python tools with `black -l 120`. `src/core/fft.*` is
 third-party code and stays as it came.
 
+Decisions are written down where they apply (since 2026-12-16): a short comment starting with `Why (date, occasion):`
+directly above the code says why something was built, why it is done this way, and which alternative was dropped and
+why. When code changes, its `Why` comments are updated, not deleted.
+
 ## Build locally
 
 ```

@@ -7,6 +7,10 @@
 // The interface lists them in the preset menu, and the plug-in offers the same list to the host (programs).
 // Plain C++ without JUCE, so the interface, the plug-in and the tests share it.
 
+// Why (2026-12-10, 0.54): eight factory presets as starting points for typical film situations, the same list in the
+// window and in the host's preset menu, plus "Custom", which never changes anything. The values are not yet tuned by
+// Bernd by ear (open in the handoff).
+
 #pragma once
 
 #include <cmath>

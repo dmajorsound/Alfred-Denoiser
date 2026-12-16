@@ -12,6 +12,11 @@
 // The conversions cut at 47 % of the lower rate (20.7 kHz at 44.1 kHz, 22.6 kHz at 48 kHz and above), with
 // 32 zero crossings on each side and a Kaiser window: about 90 dB below the band edge.
 
+// Why (2026-12-10, 0.54): until then the networks ran only at 48 kHz, so at any other rate Voice mode fell back to the
+// classic engine. Converting only what the network changes keeps unchanged audio bit-exact and leaves 48 kHz sessions
+// bit-identical to 0.53. tests/ratetest.cpp (CI) checks alignment and block-size independence at 22.05-192 kHz. Only
+// tested on Linux/CI, not yet by Bernd at 44.1 or 96 kHz in REAPER/Nuendo.
+
 #pragma once
 
 #include <algorithm>

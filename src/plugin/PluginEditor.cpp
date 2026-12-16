@@ -226,6 +226,8 @@ void AlfredEditor::frame_(bool forced)
 
     input.cap = (input.cap & ~3) | (buttons & 3);
 
+    // Why (2026-11-30, 0.53 "no stretched frame on tab change"): on a tab change the old frame was stretched to the new
+    // window size for a moment. Not yet confirmed by Bernd in REAPER/Nuendo.
     // while the host has not yet given the window the height the layout asked for, the layout is drawn for that
     // height (cut off at the bottom for a moment) instead of shrinking everything to fit the old one
     if (pendingH > 0 && (getHeight() == pendingH || now - pendingSince > 1500.0))
@@ -237,6 +239,8 @@ void AlfredEditor::frame_(bool forced)
     view.frame(canvas, pw, ph, input, *this, info, layoutPh);
     canvas.end();
 
+    // Why the window follows the layout (2026-11-25, 0.30): with the spectrum folded the window holds only the
+    // controls.
     // the layout says how tall it wants to be (spectrum folded or open, Basic or Expert tab);
     // when that changes, the window takes that height at its current width
     if (!inPaint && view.wantKey() != lastWantKey && view.wantHeight() > 0)
@@ -255,6 +259,8 @@ void AlfredEditor::frame_(bool forced)
         }
     }
 
+    // Why (2026-11-23, 0.29 "faster drawing"): only the changed area is repainted, and nothing while the window is
+    // hidden.
     // Only what changed since the last frame goes to the screen: the new frame is compared with the one that is
     // showing, row by row. A still picture costs no repaint at all, moving meters only their own area.
     int x0 = pw, x1 = -1, y0 = ph, y1 = -1;
@@ -312,6 +318,7 @@ void AlfredEditor::paint(juce::Graphics& g)
     if (s > 0.5f && std::abs(s - lastScale) > 0.01f)
         lastScale = s;
 
+    // Why (2026-11-25, 0.35 "faster interface"): no filtering when the frame goes to the screen.
     // the image has exactly the screen's pixels: no filtering needed when it is drawn
     g.setImageResamplingQuality(juce::Graphics::lowResamplingQuality);
 
@@ -338,6 +345,9 @@ void AlfredEditor::paint(juce::Graphics& g)
 // Update note
 // =====================================================================================================================
 
+// Why (2026-11-28, 0.50; footer note since 0.41): Bernd wants the update note the same in every dmajorsound tool, as in
+// OLAAF: a light red dot blinking every 0.7 s and "x.y is out" left of dmajorsound.com; a click downloads the installer
+// and opens it.
 // The update comes straight from GitHub (as in OLAAF). This is the tooltip for the note in the footer, worded for
 // where the download stands. It is cut to fit the hint line.
 juce::String AlfredEditor::updateTip(int a, int b)
@@ -482,6 +492,8 @@ void AlfredEditor::logSave()
                             });
 }
 
+// Why (2026-12-14, 0.56, Bernd's request): the log should be easy to send to support@dmajorsound.com, but nothing is
+// ever sent automatically; the user sends the mail.
 // "Send to support": the log goes to the Desktop and is shown in the Finder / Explorer, and the mail program opens
 // a new mail to support@dmajorsound.com. A mail link can not carry a file, so the mail asks to attach it, and its
 // text already holds the latest errors and warnings (enough for support if the file is forgotten). Nothing is sent

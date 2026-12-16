@@ -7,6 +7,10 @@
 //  - values that are stored drop denormals and inf/NaN (see flush), so silence never slows the processor down and a
 //    broken value cannot spread;
 //  - "equal" compares with a tolerance of 0.00001.
+// Why the fixed order (2026-11-23, 0.27 port; 2026-11-28, 0.51 rewrite): the engine began as a JSFX and was ported so
+// that it renders bit-identical to it (0.51: 416 of 416 test renders, 44.1/48/96 kHz, block sizes 64-4096). Keeping
+// that order is what lets CI prove that a code change did not change the sound (job "Sound engine unchanged"). An
+// intended sound change regenerates tests/dsp_regress.txt in the same commit.
 #include "AlfredDsp.h"
 #include "../core/fft.h"
 #include <algorithm>
@@ -70,6 +74,8 @@ namespace
     constexpr double INDHI = 1.0;
 
     // ---------------------------------------------------------------------------------------------- room filter
+    // Why 16 taps and an update every 4th frame (handoff, Dec 2026, reverb tests): updating every 2nd frame (WPS 2) or
+    // 24 taps each gave only +0.05 dB on the test set at more CPU, so they were left out.
     // A linear predictor per bin (WPE) that takes out the late reverb it can predict from the past.
     constexpr int WPK = 16;        // frames of the past it listens to
     constexpr int WPD = 4;         // frames it stays away from the present (so it never touches the direct sound)
@@ -81,6 +87,9 @@ namespace
     constexpr int WHN = 32;        // frames of spectrum history kept for it (a power of two, at least WPD + WPK)
 
     // ---------------------------------------------------------------------------------------------- reverb model
+    // Why RVLEB (2026-11-30, 0.53 "better dereverb"): the late-reverb estimate from the decay learned per band. Test
+    // set (3 synthetic rooms, T60 0.4-1.0 s, Reverb at -60 dB): reverb in pauses -1.6 -> -9.9 dB, SI-SDR +1.5 -> +3.0
+    // dB.
     constexpr double RVMAX = 0.97; // the most of a bin the reverb part may claim
     constexpr double RVQ = 0.25;   // share of decaying frames in which its estimate may reach the sound itself
     constexpr double RVLR = 0.004; // how quickly it learns how strongly the room answers (per frame)
@@ -88,6 +97,9 @@ namespace
     constexpr double RVLEB = 0.5;  // the tail is at least this share of the sound 50 ms ago, faded by the band's decay
 
     // ---------------------------------------------------------------------------------------------- Enhance
+    // Why ENHDRY (2026-11-30, 0.53 "closer Enhance"): Enhance should bring the voice closer, so at 100 % it also takes
+    // the room down. Together with more body at 160 Hz and the low cut at 110 Hz, Bernd approved it by ear (A3 and film
+    // dialog).
     constexpr int ENB = 23;       // third-octave bands from 80 Hz (Voice mode)
     constexpr double ENHMAX = 9;  // the most it moves a band at 100 % (dB)
     constexpr double ENLR = 0.5;  // share of a level difference between words it takes back
@@ -833,6 +845,8 @@ void AlfredDsp::frame()
         ssum += pw;
     }
 
+    // Why a model of the tail (2026-11-23, 0.29): it replaced the earlier decay mask with its voiced/after-voice
+    // switch. Same reverb reduction in the bench, fewer artifacts and less damage to dry voices.
     // ---- 6. pass 3: reverb. Looks at the smoothed spectrum of what is not noise, learns how slowly the room lets
     // sound die away (per frequency) and how strongly it answers, and from that follows the tail under the sound.
     propSmooth(tmpa.data(), tmpb.data(), 0.08, 2);
@@ -1024,10 +1038,16 @@ void AlfredDsp::frame()
         // everything that is not voice is noise in Voice mode; inside the voice the spectral cut is gentler (a bin the
         // noise estimate holds a steady tone in - hum, a whine - is taken out in full under the voice too)
         double sv = vg * (1 - (1 - gsv) * (ind ? 1 : std::max(indc[(size_t)k], atw[(size_t)k])));
+        // Why (2026-11-25, 0.35 "cleaner neural voice"): the classic engine no longer looks for noise in the network's
+        // voice a second time; with it, the output did not match the reference mix of network voice + rest, now it
+        // does.
         // the neural engine has already taken the voice out of the noise: what arrives here is all voice
         if (nvo)
             sv = 1;
 
+        // Why the tail goes to Reverb (2026-11-30, 0.53 "better dereverb"): the tail after a word is room, so it
+        // follows the Reverb fader instead of disappearing with the noise. Known side effect: with Reverb at 0 dB the
+        // tail stays (0.5-1 dB more in quiet parts of the student files).
         // three masks that always add up to 1: voice (mv), room (mr), noise (ma)
         const double rh = t[k];
         // the room's share: inside the voice and also outside it - the tail after a word is reverb, not noise, so it
@@ -1403,6 +1423,9 @@ void AlfredDsp::setup()
     lastKey = -9999;
 }
 
+// Why (2026-11-25, 0.32 "every playback starts from a clean state"): the same audio rendered from the same place should
+// give exactly the same samples every time, which it did not while the engine remembered what it heard before. The
+// learned noise print stays because the user set it on purpose.
 // Playback starts: everything picked up by listening (noise floor, room, voice, tone) is forgotten, so the same
 // audio played or rendered from the same place always gives exactly the same result. Only what the user set on
 // purpose stays: the learned noise print.
@@ -1456,6 +1479,8 @@ void AlfredDsp::updateParams(const Params& p)
     // ---- power, Enhance, mode
     bpt = p.power ? 1 : 0;
 
+    // Why Restore/Sidon are gone (2026-12-13, 0.55, Bernd's decision): Alfred works in real time only, and Restore was
+    // not good enough. The switch is left in place and always false.
     // until 0.54 a network (Restore or Sidon) could do the enhancing, and the classic Enhance stepped aside; since
     // 0.55 the plug-in always passes false here
     enh_amt = enhByNetwork ? 0 : p.enhance * 0.01;
