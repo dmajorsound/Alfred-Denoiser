@@ -21,6 +21,11 @@
 // Thread safety: add() and everything else may be called from any thread except the audio thread (it takes a lock
 // and writes a file). The audio thread raises flags in AlfredProcessor, which logs them from the message thread.
 
+// Why (2026-12-14, 0.56, Bernd's request): an error log that blinks in the footer next to the logo, can be saved and
+// sent to support@dmajorsound.com. Bernd then asked that only real errors blink and warnings go quietly into the log
+// (commit 32ea82b): nothing should distract while working. Only tested on Linux and in the CI build, not yet in
+// REAPER/Nuendo (open: no false crash reports after a normal quit?).
+
 #pragma once
 
 #include <juce_core/juce_core.h>

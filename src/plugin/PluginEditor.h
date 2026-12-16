@@ -36,6 +36,7 @@ public:
 
 private:
     void timerCallback() override { frame_(false); }
+    // Why (2026-11-26, 0.47 "lighter interface"): until then the interface drew a frame for every mouse event.
     // one frame of the interface. Not forced: skipped when the last frame was too recent - 60 frames a second while
     // the mouse is busy, 30 otherwise, and never more than a quarter of the message thread's time, so the host's own
     // window (play cursor, meters) always keeps running.

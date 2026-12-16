@@ -49,6 +49,7 @@ Source: "..\..\build\Alfred_artefacts\Release\CLAP\Alfred.clap"; DestDir: "{comm
 ; neural voice engine: the DeepFilterNet3 weights, shared by both plug-in formats
 Source: "..\..\support\*"; DestDir: "{commonappdata}\dmajorsound\Alfred"; Components: neural; Flags: ignoreversion
 
+; Why (2026-12-13, 0.55, Bernd: "real time only, remove all offline features"):
 ; what versions up to 0.54 installed and 0.55 no longer uses: ONNX Runtime and the Enhance models Restore and Sidon
 [InstallDelete]
 Type: files; Name: "{commonappdata}\dmajorsound\Alfred\onnxruntime.dll"

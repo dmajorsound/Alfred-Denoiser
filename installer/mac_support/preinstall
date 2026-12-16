@@ -2,6 +2,8 @@
 # Runs before the neural voice engine files are installed. Versions up to 0.54 also installed ONNX Runtime and the
 # Enhance models Restore and Sidon into the same folder; 0.55 no longer uses them, so they are removed here and
 # macOS forgets those packages.
+# Why (2026-12-13, 0.55, Bernd: "real time only, remove all offline features"): Restore, Sidon and ONNX Runtime
+# were taken out of Alfred.
 D="/Library/Application Support/dmajorsound/Alfred"
 rm -f "$D/libonnxruntime.dylib" "$D"/restore* "$D"/sidon* "$D/Sidon-LICENSE-MIT.txt" "$D/ENHANCE-NOTICES.txt"
 for id in restore sidon; do

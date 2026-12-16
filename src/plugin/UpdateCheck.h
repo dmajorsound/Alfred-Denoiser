@@ -5,6 +5,8 @@
 // The result is shared by all Alfred windows of the session (the editor holds the checker as a shared resource),
 // so the question is asked only once however many instances are open.
 
+// Why (2026-11-25, 0.36): the first update check; since 0.40/0.41 its answer shows as the note in the footer.
+
 #pragma once
 
 #include <juce_core/juce_core.h>
@@ -98,6 +100,7 @@ private:
     }
 
     // The background thread: one request for the newest release, read (up to 2 MB), parsed, stored.
+    // Why this order: commit c31caac, 2026-12-10 (until then GitHub's API was asked first).
     // Where it comes from, in this order. All three answer in the shape of GitHub's API ("tag_name", "html_url",
     // "assets"). GitHub's API allows only 60 requests an hour per internet connection (a whole school shares one), so
     // it is the last resort: the first two are plain files that have no such limit.

@@ -6,6 +6,10 @@
 //
 // There is one downloader for the whole session (get()), shared by all Alfred windows.
 
+// Why (2026-11-28, 0.50 "update straight from GitHub, as in OLAAF 0.8.7"): updating works as in Bernd's other tools.
+// Only release files of Alfred-Denoiser are fetched. The GitHub build (Mac and Windows) runs the download self-test
+// with this code against the published 0.49 installers before anything is released.
+
 #pragma once
 
 #include <juce_core/juce_core.h>

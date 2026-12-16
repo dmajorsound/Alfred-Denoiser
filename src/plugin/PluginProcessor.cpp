@@ -21,6 +21,11 @@ namespace
     constexpr uint32_t kStateMagic = 0x41464c44; // 'AFLD'
     constexpr int kStateVersion = 1;
 
+    // Why Noise starts at 0 dB (2026-11-25, 0.35): a new instance does nothing until a fader is moved (0.31 had started
+    // it at -21 dB).
+    // Why Analyzer off and Spectrum folded (2026-11-23, 0.28; 2026-11-25, 0.30 and 0.34): the analyzer costs work in
+    // the audio thread and interface time (frames about 3.5x faster without it); folded, the window holds only the
+    // controls. Since 0.34 opening the spectrum no longer switches the analyzer on.
     // All parameters: index, default, minimum, maximum, step, name, choices.
     // Never renumber or remove one: projects and automation refer to them by index ("s1" .. "s25").
     const AlfredParamInfo kParams[] = {
@@ -47,6 +52,9 @@ namespace
         { 21, 50.0, 0.0, 100.0, 0.1, "Preserve Transients (%)", nullptr },
         { 22, 0.0, 0.0, 1.0, 1.0, "Analyzer", "Off|On" },
         { 23, 0.0, 0.0, 1.0, 1.0, "Spectrum", "Folded|Open" },
+        // Why (2026-12-13, 0.55, Bernd: "real time only, remove all offline features"): Restore and Sidon were not real
+        // time, and Restore was not good enough; Voice mode runs the neural engine for good because Bernd found it
+        // unusable without (strong artifacts).
         // 24 and 25 are kept so old projects and automation still load, but since 0.55 they change nothing: Voice
         // mode always runs the neural engine, and Enhance is always the classic, real-time one.
         { 24, 0.0, 0.0, 1.0, 1.0, "Voice Engine (unused)", "Classic|Neural" },
@@ -88,6 +96,8 @@ AlfredProcessor::AlfredProcessor()
         inGesture.push_back(0);
     }
 
+    // Why (2026-11-25, 0.35; kept in 0.45 when the power button moved before VOICE / SFX): the power button and the
+    // host's bypass always show the same state.
     // the host's bypass and the power button (parameter 4) follow each other
     bypassParam = new juce::AudioParameterBool(juce::ParameterID{ "bypass", 1 }, "Bypass", false);
     addParameter(bypassParam);
@@ -118,6 +128,8 @@ bool AlfredProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
     return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
 }
 
+// Why the fallback (2026-12-13, 0.55): when the files are missing, Voice mode still works with the classic engine and
+// the interface says so in red.
 // The neural engine's weights are installed once for all plug-in formats:
 //   macOS    /Library/Application Support/dmajorsound/Alfred
 //   Windows  C:\ProgramData\dmajorsound\Alfred
@@ -229,6 +241,8 @@ void AlfredProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
         }
     }
 
+    // Why the delay is the same in SFX (2026-12-13, 0.55): switching modes never shifts the audio. Cost: SFX went from
+    // about 107 ms to 147 ms at 48 kHz; Bernd was told a shorter SFX delay is possible if he wants it.
     // the total delay: classic engine, plus the network (when it is installed)
     const int lat = dsp.latency() + neuralLatency();
     if (lat != reportedLatency)
@@ -407,6 +421,7 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
     // switching causes no jump in timing (the bypass parameter itself is linked to the power button)
     powerNow = !bypassed && values[4] >= 0.5;
 
+    // Why (2026-11-25, 0.32): the same audio rendered from the same place must give the same samples every time.
     // ---- the transport: a new start makes the neural engine forget what it heard before, as the classic engine
     // does, so a render always begins from the same state
     bool playing = false;
@@ -488,6 +503,9 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
     for (int ch = nch; ch < buffer.getNumChannels(); ++ch)
         buffer.clear(ch, 0, n);
 
+    // Why (2026-12-14, 0.56, Bernd's request for an error log): broken output is now silenced instead of passed to the
+    // host, and it counts as a real error. Overload only counts as a warning: Bernd wants only serious problems to
+    // blink, nothing should distract while working.
     // ---- faults for the error log. Invalid samples (which would be a bug) never reach the host: the block is
     // silenced. A block that took longer than its own duration means the computer can not keep up (only counted
     // in real time; an offline render may take as long as it likes).

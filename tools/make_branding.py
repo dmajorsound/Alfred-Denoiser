@@ -18,6 +18,8 @@ from PIL import Image, ImageDraw, ImageFont
 
 ROOT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(os.path.dirname(os.path.abspath(__file__)), "..")
 PLEX = sys.argv[1]
+# Caution (handoff, Dec 2026): since 0.51 the wordmark uses Mulish, but the committed icons were made with Liberation
+# Sans Bold, so running this for the icons would change them.
 WORD = os.path.join(ROOT, "resources", "fonts", "Mulish-SemiBold.ttf")  # the plug-in's own type
 
 NAME = "Alfred"
