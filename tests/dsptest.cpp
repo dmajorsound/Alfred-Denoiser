@@ -79,7 +79,7 @@ int main(int argc, char** argv)
             l1 = -1;
         }
         const int m = (int)((n - pos < bs) ? (n - pos) : bs);
-        dsp.block(p, true, false, false);
+        dsp.block(p, true, false);
         for (int i = 0; i < m; ++i)
         {
             double l = (double)in[(size_t)(pos + i) * 2], r = (double)in[(size_t)(pos + i) * 2 + 1];

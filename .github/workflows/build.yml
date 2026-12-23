@@ -32,7 +32,7 @@ jobs:
       - name: Build and compare
         run: |
           gcc -O2 -ffp-contract=off -DWDL_FFT_REALSIZE=8 -c src/core/fft.c -o fft.o
-          g++ -std=c++17 -O2 -ffp-contract=off -DWDL_FFT_REALSIZE=8 tests/dsp_regress.cpp src/dsp/AlfredDsp.cpp fft.o -o dsp_regress
+          g++ -std=c++17 -O2 -ffp-contract=off -DWDL_FFT_REALSIZE=8 tests/dsp_regress.cpp src/dsp/*.cpp fft.o -o dsp_regress
           ./dsp_regress | tee got.txt
           diff tests/dsp_regress.txt got.txt
       - name: Sample-rate bridge for the networks

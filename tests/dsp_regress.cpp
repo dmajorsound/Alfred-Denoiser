@@ -147,7 +147,7 @@ int main()
             }
             if (c.learnAt >= 0 && learning && pos >= c.learnAt * 2 && dsp.printMode() == 1)
                 dsp.requestLearn = true;
-            dsp.block(c.p, true, false, false);
+            dsp.block(c.p, true, false);
             const int m = std::min(c.bs, n - pos);
             for (int i = 0; i < m; ++i)
             {

@@ -73,7 +73,7 @@ struct TestHost : AlfredView::Host
         juce::Random rnd(1);
         for (int b = 0; b < blocks; ++b)
         {
-            engine.block(params(), true, false, false);
+            engine.block(params(), true, false);
             for (int i = 0; i < 512; ++i)
             {
                 const double t = (pos++) / 48000.0;

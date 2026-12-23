@@ -106,7 +106,7 @@ AlfredProcessor::AlfredProcessor()
     bypassParam->addListener(&bypassListener);
 
     // a first state at a default rate; the real rate arrives with prepareToPlay
-    dsp.block(engineParams(true), false, false, false);
+    dsp.block(engineParams(true), false, false);
     dsp.prepare(srate);
     setLatencySamples(dsp.latency());
     reportedLatency = dsp.latency(); // the neural engine adds its own latency once it is loaded (prepareToPlay)
@@ -438,7 +438,7 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
     extNeural = neural != nullptr ? 1 : 2;
     // when the neural engine delivers the voice, the classic engine must not look for noise in it a second time
     const bool neuralOn = frontInPath() && powerNow && values[20] < 0.5;
-    dsp.block(engineParams(!bypassed), playing, false, neuralOn);
+    dsp.block(engineParams(!bypassed), playing, neuralOn);
 
     // ---- the samples (mono runs as left = right)
     T* l = buffer.getWritePointer(0);

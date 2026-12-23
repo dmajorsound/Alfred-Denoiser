@@ -84,7 +84,7 @@ int run(Engine& nv, int argc, char** argv)
             // playback stops (a little silence runs through), then starts again
             for (int b = 0; b < 20; ++b)
             {
-                fx.block(params(s[4] >= 0.5), false, false, false);
+                fx.block(params(s[4] >= 0.5), false, false);
                 for (int i = 0; i < 256; ++i)
                 {
                     double a = 0, c = 0;
@@ -100,7 +100,7 @@ int run(Engine& nv, int argc, char** argv)
             // as the plug-in does it (since 0.55): Voice mode always uses the network, SFX mode never
             const bool power = s[4] >= 0.5;
             const bool want = !classic && power && s[20] < 0.5;
-            fx.block(params(power), true, false, want);
+            fx.block(params(power), true, want);
             if (classic)
             {
                 for (int i = 0; i < m; ++i)
