@@ -6,6 +6,7 @@
 // env ALFRED_RATE: the sample rate of in.f32 and out.f32 (default 48000); the network is converted to and from
 // 48 kHz as in the plug-in (RateBridge.h).
 
+#include "../src/common/AlfredParams.h"
 #include "../src/dsp/AlfredDsp.h"
 #include "../src/neural/VoiceFront.h"
 #include "../src/neural/RateBridge.h"
@@ -20,35 +21,15 @@ int run(Engine& nv, int argc, char** argv)
 {
     VoiceFront<Engine> front(nv);
     AlfredDsp fx;
-    double s[26] = { 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50, 0, 0, 0, 0 };
+    AlfredParams::Values values;
     for (int i = 5; i < argc; ++i)
     {
         int k = 0;
         double v = 0;
-        if (std::sscanf(argv[i], "p%d=%lf", &k, &v) == 2 && k >= 1 && k <= 25)
-            s[k] = v;
+        if (std::sscanf(argv[i], "p%d=%lf", &k, &v) == 2 && AlfredParams::Values::valid(k))
+            values[k] = v;
     }
-    auto params = [&](bool power)
-    {
-        AlfredDsp::Params p;
-        p.signalDb = s[1];
-        p.noiseDb = s[2];
-        p.reverbDb = s[3];
-        p.power = power;
-        p.solo = (int)s[5];
-        p.muteSignal = s[6] >= 0.5;
-        p.muteNoise = s[7] >= 0.5;
-        p.muteReverb = s[8] >= 0.5;
-        p.noiseThrDb = s[10];
-        p.tonalThrDb = s[11];
-        for (int b = 0; b < 5; ++b)
-            p.bandThrDb[b] = s[12 + b];
-        p.enhance = s[17];
-        p.delta = (int)s[19];
-        p.sfx = s[20] >= 0.5;
-        p.preserve = s[21];
-        return p;
-    };
+    const AlfredDsp::Params settings = values.forEngine();
     const double rate = std::getenv("ALFRED_RATE") ? std::atof(std::getenv("ALFRED_RATE")) : 48000.0;
     fx.prepare(rate);
     FILE* f = std::fopen(argv[3], "rb");
@@ -64,9 +45,9 @@ int run(Engine& nv, int argc, char** argv)
     bool classic = false;
     for (int i = 5; i < argc; ++i)
     {
-        if (!std::strcmp(argv[i], "bs"))
+        if (!std::strncmp(argv[i], "bs=", 3))
             bsArg = std::atoi(argv[i] + 3);
-        if (!std::strcmp(argv[i], "passes"))
+        if (!std::strncmp(argv[i], "passes=", 7))
             passes = std::atoi(argv[i] + 7);
         if (!std::strcmp(argv[i], "classic"))
             classic = true;
@@ -84,7 +65,7 @@ int run(Engine& nv, int argc, char** argv)
             // playback stops (a little silence runs through), then starts again
             for (int b = 0; b < 20; ++b)
             {
-                fx.block(params(s[4] >= 0.5), false, false, false);
+                fx.block(settings, false, false);
                 for (int i = 0; i < 256; ++i)
                 {
                     double a = 0, c = 0;
@@ -98,9 +79,8 @@ int run(Engine& nv, int argc, char** argv)
             const int want_bs = bsArg > 0 ? bsArg : sizes[k % 6];
             const int m = n - p < want_bs ? n - p : want_bs;
             // as the plug-in does it (since 0.55): Voice mode always uses the network, SFX mode never
-            const bool power = s[4] >= 0.5;
-            const bool want = !classic && power && s[20] < 0.5;
-            fx.block(params(power), true, false, want);
+            const bool want = !classic && settings.power && !settings.sfx;
+            fx.block(settings, true, want);
             if (classic)
             {
                 for (int i = 0; i < m; ++i)
@@ -113,7 +93,7 @@ int run(Engine& nv, int argc, char** argv)
             else
             {
                 double hi, lo;
-                VoiceFront<Engine>::levels(fx.noiseGain(), (int)(s[19] + 0.5), power, hi, lo);
+                VoiceFront<Engine>::levels(fx.noiseGain(), (int)(values[pDelta] + 0.5), settings.power, hi, lo);
                 const float* ip[2] = { x.data() + p, x.data() + p };
                 double* cp[2] = { core.data(), core.data() };
                 front.pre(ip, cp, m, want);

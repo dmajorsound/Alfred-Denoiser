@@ -52,13 +52,6 @@ public:
         return data().asset;
     }
 
-    // for tests: pretend the release has this installer
-    static void setAssetForTest(const juce::String& u)
-    {
-        const juce::ScopedLock l(lock());
-        data().asset = u;
-    }
-
     // opens the release page in the browser (only github.com addresses)
     static void openPage(const juce::String& page)
     {
@@ -125,7 +118,8 @@ private:
             const auto opts =
                 juce::URL::InputStreamOptions(juce::URL::ParameterHandling::inAddress)
                     .withConnectionTimeoutMs(4000)
-                    .withExtraHeaders("Accept: application/vnd.github+json\r\nUser-Agent: Alfred/" JucePlugin_VersionString)
+                    .withExtraHeaders(
+                        "Accept: application/vnd.github+json\r\nUser-Agent: Alfred/" JucePlugin_VersionString)
                     .withStatusCode(&status);
 
             if (auto in = api.createInputStream(opts))
@@ -141,7 +135,7 @@ private:
             }
 
             if (status == 200 && js.find("\"tag_name\"") != std::string::npos)
-                break; // a release: done
+                break;  // a release: done
             status = 0; // this source doesn't answer: the next one
         }
 

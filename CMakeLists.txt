@@ -28,6 +28,23 @@ if(APPLE)
     list(APPEND ALFRED_FORMATS AU)
 endif()
 
+# The sound engine and the interface: used by the plug-in and by the headless interface test
+set(ALFRED_DSP_SOURCES
+    src/dsp/AlfredDsp.cpp
+    src/dsp/AlfredDspFrame.cpp
+    src/dsp/EnhanceCurve.cpp
+    src/dsp/RoomFilter.cpp
+    src/core/fft.c)
+set(ALFRED_UI_SOURCES
+    src/ui/AlfredView.cpp
+    src/ui/AlfredViewControls.cpp
+    src/ui/AlfredViewFooter.cpp
+    src/ui/AlfredViewInput.cpp
+    src/ui/AlfredViewPanels.cpp
+    src/ui/AlfredViewParts.cpp
+    src/ui/AlfredViewSpectrum.cpp
+    src/ui/Canvas.cpp)
+
 juce_add_plugin(Alfred
     PRODUCT_NAME "Alfred"
     COMPANY_NAME "dmajorsound"
@@ -50,11 +67,9 @@ target_sources(Alfred PRIVATE
     src/plugin/PluginProcessor.cpp
     src/plugin/PluginEditor.cpp
     src/plugin/ErrorLogProcess.cpp
-    src/dsp/AlfredDsp.cpp
-    src/ui/AlfredView.cpp
-    src/ui/Canvas.cpp
     src/neural/DfnVoice.cpp
-    src/core/fft.c)
+    ${ALFRED_DSP_SOURCES}
+    ${ALFRED_UI_SOURCES})
 
 target_include_directories(Alfred PRIVATE src/core src/plugin)
 
@@ -70,9 +85,9 @@ target_compile_definitions(Alfred PUBLIC
 # Why (2026-11-23, 0.27; kept in the 0.51 rewrite): it keeps renders bit-identical to the original JSFX, and lets the
 # CI job "Sound engine unchanged" prove that a code change did not change the sound.
 if(MSVC)
-    set_source_files_properties(src/dsp/AlfredDsp.cpp src/core/fft.c PROPERTIES COMPILE_OPTIONS "/fp:precise")
+    set_source_files_properties(${ALFRED_DSP_SOURCES} PROPERTIES COMPILE_OPTIONS "/fp:precise")
 else()
-    set_source_files_properties(src/dsp/AlfredDsp.cpp src/core/fft.c PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
+    set_source_files_properties(${ALFRED_DSP_SOURCES} PROPERTIES COMPILE_OPTIONS "-ffp-contract=off")
 endif()
 
 # The interface's fonts, built into the plug-in so the text looks and measures the same on macOS and Windows:
@@ -101,7 +116,7 @@ endif()
 option(ALFRED_TESTS "Build the headless interface test" OFF)
 if(ALFRED_TESTS)
     juce_add_console_app(AlfredGfxTest PRODUCT_NAME "AlfredGfxTest")
-    target_sources(AlfredGfxTest PRIVATE tests/gfxtest.cpp src/ui/AlfredView.cpp src/ui/Canvas.cpp src/dsp/AlfredDsp.cpp src/core/fft.c)
+    target_sources(AlfredGfxTest PRIVATE tests/gfxtest.cpp ${ALFRED_DSP_SOURCES} ${ALFRED_UI_SOURCES})
     target_include_directories(AlfredGfxTest PRIVATE src/core)
     target_compile_definitions(AlfredGfxTest PRIVATE WDL_FFT_REALSIZE=8 JUCE_WEB_BROWSER=0 JUCE_USE_CURL=0)
     target_link_libraries(AlfredGfxTest PRIVATE AlfredFonts juce::juce_graphics juce::juce_recommended_config_flags)

@@ -50,17 +50,12 @@ public:
         return table[(size_t)i] + f * (table[(size_t)i + 1] - table[(size_t)i]);
     }
 
-    // The value of a signal between its samples. src(i) gives sample i (0 outside the signal); pos is the place in
-    // source samples; scale is the cutoff as a share of the source's Nyquist frequency (at most 1).
-    template <class Src>
-    double read(const Src& src, double pos, double scale) const
+    // The weights that give a signal's value between its samples, for the source samples first .. last. pos is the
+    // place in source samples; scale is the cutoff as a share of the source's Nyquist frequency (at most 1).
+    void weights(double pos, double scale, long long first, long long last, double* w) const
     {
-        const double reach = kZero / scale; // the kernel's half width in source samples
-        const long long first = (long long)std::ceil(pos - reach), last = (long long)std::floor(pos + reach);
-        double sum = 0.0;
         for (long long i = first; i <= last; ++i)
-            sum += src(i) * at((pos - (double)i) * scale);
-        return sum * scale;
+            *w++ = at((pos - (double)i) * scale);
     }
 
     // the half width of the kernel in source samples, for a given scale
@@ -122,9 +117,6 @@ public:
         native = hostRate == kNet;
     }
 
-    // whether the engine runs at the session's own rate (no conversion)
-    bool nativeRate() const { return native; }
-
     // the delay of the voice and the dry signal, in samples at the session's rate
     int latency() const { return native ? Engine::kLatency : lat; }
 
@@ -151,6 +143,7 @@ public:
         const int chunkNet = (int)((double)kChunk * kNet / (double)hostRate) + 4; // 48 kHz samples per chunk
         rLen = pow2((int)(2 * downMargin + 2.0 * kNet / (double)hostRate) + chunkNet + 16);
         dLen = pow2(lat + 1);
+        weight.resize(2 * (size_t)std::max((double)upMargin, downMargin) + 4);
         for (int c = 0; c < 2; ++c)
         {
             xRing[c].assign((size_t)xLen, 0.0f);
@@ -177,6 +170,7 @@ public:
         }
         hostCount = 0;
         netCount = 0;
+        lastRest = -1;
     }
 
     // in: [channels][n]; speech and dry receive [channels][n], delayed by latency().
@@ -204,11 +198,32 @@ private:
     static constexpr long long kNet = 48000; // the rate the engine works at
     static constexpr int kChunk = 256;       // session samples per step
 
+    // Reads both channels of a ring between its samples, into out [2]. pos, scale: as in SincKernel; newest: the last
+    // sample the ring holds. Samples before 0 and after newest count as silence.
+    //
+    // Why both channels together (2026-12-23, performance): the weights depend only on the place, and working them out
+    // is most of the effort; they used to be worked out again for the second channel. Why the weights are not kept in a
+    // table per phase: it would be faster still, but round differently in the last bit, and this change was to leave
+    // the sound exactly as it is.
+    void read(const std::vector<float>* ring, long long length, long long newest, double pos, double scale, double* out)
+    {
+        const double reach = SincKernel::reach(scale); // the kernel's half width in source samples
+        const long long first = std::max((long long)std::ceil(pos - reach), 0LL);
+        const long long last = std::min((long long)std::floor(pos + reach), newest);
+        SincKernel::get().weights(pos, scale, first, last, weight.data());
+        for (int c = 0; c < nch; ++c)
+        {
+            const float* r = ring[c].data();
+            double sum = 0.0;
+            for (long long i = first; i <= last; ++i)
+                sum += (double)r[(size_t)(i & (length - 1))] * weight[(size_t)(i - first)];
+            out[c] = sum * scale;
+        }
+    }
+
     // One chunk of at most kChunk samples, in the three steps described above.
     void chunk(const float* const* in, float* const* speech, float* const* dry, int n, bool active)
     {
-        const SincKernel& k = SincKernel::get();
-
         // ---- 1. the input into its ring, and every 48 kHz sample that it completes into a block for the engine
         int m = 0;
         for (int i = 0; i < n; ++i)
@@ -223,16 +238,10 @@ private:
             {
                 const long long q = netCount * hostRate;
                 const double pos = (double)(q / kNet - upMargin) + (double)(q % kNet) / (double)kNet;
+                double value[2];
+                read(xRing, xLen, h, pos, upScale, value);
                 for (int c = 0; c < nch; ++c)
-                {
-                    const float* ring = xRing[c].data();
-                    const long long mask = xLen - 1;
-                    auto src = [ring, mask, h](long long t)
-                    {
-                        return t >= 0 && t <= h ? (double)ring[(size_t)(t & mask)] : 0.0;
-                    };
-                    netIn[c][(size_t)m] = (float)k.read(src, pos, upScale);
-                }
+                    netIn[c][(size_t)m] = (float)value[c];
                 ++m;
                 ++netCount;
             }
@@ -248,10 +257,16 @@ private:
             const long long first = netCount - m;
             for (int j = 0; j < m; ++j)
                 for (int c = 0; c < nch; ++c)
-                    rRing[c][(size_t)((first + j) & (rLen - 1))] = netDry[c][(size_t)j] - netSpeech[c][(size_t)j];
+                {
+                    const float rest = netDry[c][(size_t)j] - netSpeech[c][(size_t)j];
+                    rRing[c][(size_t)((first + j) & (rLen - 1))] = rest;
+                    if (rest != 0.0f)
+                        lastRest = first + j;
+                }
         }
 
         // ---- 3. back to the session's rate: the voice is the delayed input minus the rest
+        const double restReach = SincKernel::reach(downScale);
         for (int i = 0; i < n; ++i)
         {
             const long long h = hostCount + i;
@@ -260,18 +275,15 @@ private:
             const long long q = (h - lat + upMargin) * kNet;
             const long long whole = floorDiv(q, hostRate);
             const double pos = (double)(whole + Engine::kLatency) + (double)(q - whole * hostRate) / (double)hostRate;
-            const long long newest = netCount - 1;
+
+            // Why it is skipped while the rest is silent (2026-12-23, performance): in SFX mode the network is off and
+            // takes nothing away, and this conversion was half of the work of the whole plug-in at 44.1 kHz.
+            double rest[2] = { 0.0, 0.0 };
+            if (pos >= 0.0 && pos - restReach <= (double)lastRest)
+                read(rRing, rLen, netCount - 1, pos, downScale, rest);
 
             for (int c = 0; c < nch; ++c)
             {
-                const float* ring = rRing[c].data();
-                const long long mask = rLen - 1;
-                auto src = [ring, mask, newest](long long t)
-                {
-                    return t >= 0 && t <= newest ? (double)ring[(size_t)(t & mask)] : 0.0;
-                };
-                const double rest = pos < 0.0 ? 0.0 : k.read(src, pos, downScale);
-
                 // the dry input, delayed by exactly lat samples
                 float* d = dRing[c].data();
                 const float x = in[c][i];
@@ -280,7 +292,7 @@ private:
                 const float dv = h >= lat ? old : 0.0f;
 
                 dry[c][i] = dv;
-                speech[c][i] = rest == 0.0 ? dv : (float)((double)dv - rest);
+                speech[c][i] = rest[c] == 0.0 ? dv : (float)((double)dv - rest[c]);
             }
         }
         hostCount += n;
@@ -314,6 +326,8 @@ private:
     std::vector<float> xRing[2], rRing[2], dRing[2];
     long long xLen = 1, rLen = 1, dLen = 1;
     long long hostCount = 0, netCount = 0; // session samples and 48 kHz samples since reset()
+    long long lastRest = -1;               // the last 48 kHz sample where the network took something away
+    std::vector<double> weight;            // the kernel's weights for one place
 
     // one block for the engine
     std::vector<float> netIn[2], netSpeech[2], netDry[2];

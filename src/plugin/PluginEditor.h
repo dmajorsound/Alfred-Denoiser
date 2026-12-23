@@ -35,12 +35,18 @@ public:
     void modifierKeysChanged(const juce::ModifierKeys&) override;
 
 private:
-    void timerCallback() override { frame_(false); }
+    void timerCallback() override { drawFrame(false); }
     // Why (2026-11-26, 0.47 "lighter interface"): until then the interface drew a frame for every mouse event.
     // one frame of the interface. Not forced: skipped when the last frame was too recent - 60 frames a second while
     // the mouse is busy, 30 otherwise, and never more than a quarter of the message thread's time, so the host's own
     // window (play cursor, meters) always keeps running.
-    void frame_(bool forced);
+    void drawFrame(bool forced);
+    bool tooEarly(double now) const;                       // whether the last frame was too recent for another one
+    AlfredView::Info collectInfo();                        // what the view shows about the plug-in
+    bool prepareImages(int width, int height);             // true when they are new (then everything is repainted)
+    bool followLayout(double now);                         // true when the window took a new height
+    juce::Rectangle<int> takeOverChanges(bool everything); // new frame -> shown; the area that changed (pixels)
+    static juce::String versionText();                     // "0.51 beta"
     double lastFrameAt = 0.0, lastFrameMs = 0.0, lastInputAt = 0.0; // when, how long the last frame took, last input
 
     // a height asked of the host that it has not given yet (hosts resize plug-in windows when they get to it)
@@ -48,7 +54,10 @@ private:
     double pendingSince = 0.0;
     bool inPaint = false;
 
+    int pixels(int points) const { return juce::jmax(1, juce::roundToInt(points * lastScale)); }
+
     void updateMouse(const juce::MouseEvent& e);
+    void noteInput() { lastInputAt = juce::Time::getMillisecondCounterHiRes(); } // frames come faster for a moment
     int capFromMods(const juce::ModifierKeys& m) const; // buttons and modifier keys as AlfredView::Input::cap
 
     // ---- AlfredView::Host
@@ -62,9 +71,9 @@ private:
     {
         juce::URL("https://dmajorsound.com/software/alfred/manual.html").launchInDefaultBrowser();
     }
-    void updateClick() override;          // the note in the footer: download and install, install, or the page
-    void updateMenu() override;           // its right-click menu
-    juce::String updateTip(int a, int b); // the text under the mouse for the note
+    void updateClick() override;      // the note in the footer: download and install, install, or the page
+    void updateMenu() override;       // its right-click menu
+    std::string updateTip() override; // the text under the mouse for the note
 
     // the error log (ErrorLog.h): see AlfredView::Host
     void logSeen() override { ErrorLog::get().markSeen(); }

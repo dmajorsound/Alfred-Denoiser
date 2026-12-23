@@ -13,6 +13,7 @@
 //   log level when|text                adds an entry to the error log panel (newest first, as the editor fills it)
 
 #include "../src/ui/AlfredView.h"
+#include "../src/common/AlfredParams.h"
 #include "../src/dsp/AlfredDsp.h"
 #include <juce_graphics/juce_graphics.h>
 #include <cstdio>
@@ -24,12 +25,12 @@
 // Stands in for the plug-in: keeps the parameter values and a sound engine, and prints the requests it gets.
 struct TestHost : AlfredView::Host
 {
-    double v[26] = { 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50, 0, 0, 0, 0 };
+    AlfredParams::Values v;
     AlfredDsp engine;
-    double param(int i) const override { return i >= 1 && i <= 25 ? v[i] : 0; }
+    double param(int i) const override { return AlfredParams::Values::valid(i) ? v[i] : 0; }
     void setParam(int i, double x) override
     {
-        if (i >= 1 && i <= 25)
+        if (AlfredParams::Values::valid(i))
             v[i] = x;
     }
     void touch(uint64_t, bool) override {}
@@ -39,31 +40,16 @@ struct TestHost : AlfredView::Host
     void openManual() override { std::printf("open manual\n"); }
     void updateClick() override { std::printf("update click\n"); }
     void updateMenu() override { std::printf("update menu\n"); }
+    std::string updateTip() override { return tip; }
     void logSeen() override { std::printf("log seen\n"); }
     void logSave() override { std::printf("log save\n"); }
     void logSend() override { std::printf("log send\n"); }
     void logClear() override { std::printf("log clear\n"); }
 
-    // the parameter values as the sound engine wants them (as AlfredProcessor::engineParams)
+    // as in the plug-in, but the analyzer always runs, so the display has something to show whenever it is opened
     AlfredDsp::Params params() const
     {
-        AlfredDsp::Params p;
-        p.signalDb = v[1];
-        p.noiseDb = v[2];
-        p.reverbDb = v[3];
-        p.power = v[4] >= 0.5;
-        p.solo = (int)v[5];
-        p.muteSignal = v[6] >= 0.5;
-        p.muteNoise = v[7] >= 0.5;
-        p.muteReverb = v[8] >= 0.5;
-        p.noiseThrDb = v[10];
-        p.tonalThrDb = v[11];
-        for (int b = 0; b < 5; ++b)
-            p.bandThrDb[b] = v[12 + b];
-        p.enhance = v[17];
-        p.delta = (int)v[19];
-        p.sfx = v[20] >= 0.5;
-        p.preserve = v[21];
+        AlfredDsp::Params p = v.forEngine();
         p.analyzer = true;
         return p;
     }
@@ -73,7 +59,7 @@ struct TestHost : AlfredView::Host
         juce::Random rnd(1);
         for (int b = 0; b < blocks; ++b)
         {
-            engine.block(params(), true, false, false);
+            engine.block(params(), true, false);
             for (int i = 0; i < 512; ++i)
             {
                 const double t = (pos++) / 48000.0;
@@ -85,6 +71,7 @@ struct TestHost : AlfredView::Host
         }
     }
     long pos = 0;
+    std::string tip; // the update note's hint
 };
 
 int main(int argc, char** argv)
@@ -189,7 +176,7 @@ int main(int argc, char** argv)
             std::getline(s, t);
             if (!t.empty() && t[0] == ' ')
                 t.erase(0, 1);
-            info.updTip = t;
+            host.tip = t;
         }
         else if (c == "i")
         {

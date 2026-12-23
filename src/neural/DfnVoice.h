@@ -31,7 +31,7 @@ public:
     static std::shared_ptr<DfnModel> load(const std::string& path, std::string& error);
 
     // a tensor by its name in the original model, or an empty one
-    const std::vector<float>& operator[](const char* name) const;
+    const std::vector<float>& operator[](const std::string& name) const;
 
 private:
     std::map<std::string, std::vector<float>> t; // name -> values
@@ -48,8 +48,36 @@ public:
     // fe [32] ERB feature, fs [96] complex feature -> mask [32], coef [96 * 5] (deep filter, oldest tap first)
     void step(const float* fe, const std::complex<float>* fs, float* mask, std::complex<float>* coef);
 
+    // ---- the layers' weights: pointers into the model, looked up once
+    struct Conv // a depthwise convolution and a pointwise one behind it
+    {
+        const float *depth, *w, *b;
+    };
+    struct Gru
+    {
+        const float *w, *r, *b;
+    };
+    struct Skip // weights and bias (a scale per channel, or a plain convolution)
+    {
+        const float *w, *b;
+    };
+
 private:
-    std::shared_ptr<DfnModel> M;
+    // the parts of a step, in their order
+    void encodeErb(const float* fe);
+    void encodeComplex(const std::complex<float>* fs);
+    void embed();
+    void decodeMask(float* mask);
+    void decodeFilter(std::complex<float>* coef);
+
+    std::shared_ptr<DfnModel> M; // keeps the weights alive
+
+    Skip erbConv0{}, skip3{}, skip2{}, skip1{}, skip0{}, maskOut{};
+    Conv erbConv1{}, erbConv2{}, erbConv3{}, dfConv0{}, dfConv1{}, up3{}, up2{}, up1{}, dfConvp{};
+    Gru encGru{}, erbGru0{}, erbGru1{}, dfGru0{}, dfGru1{};
+    const float *dfFcEmb = nullptr, *encIn = nullptr, *encOut = nullptr; // grouped linear layers
+    const float *erbIn = nullptr, *erbOut = nullptr;
+    const float *dfIn = nullptr, *dfSkip = nullptr, *dfOut = nullptr;
 
     // memory: the last two ERB frames, the last two complex frames, the last four outputs of the first complex
     // convolution, and the five GRU states (encoder, ERB decoder x2, deep-filter decoder x2)
@@ -76,14 +104,20 @@ public:
     void process(const float* const* in, float* const* speech, float* const* dry, int n, bool active);
 
 private:
+    // one hop: slide the history, then (when active) its parts in their order
     void hop(bool active);
+    void analyze();
+    void applyAnswer();
+    void synthesize();
+    void resetNetwork();
+    const std::complex<float>* pastSpectrum(int c, int age) const;
 
     // the 960-point FFT and the STFT steps around it
-    void fft(std::complex<float>* x, int n, int stride, std::complex<float>* out, int sign) const;
+    static void fft(const std::complex<float>* x, int n, int stride, std::complex<float>* out,
+                    const std::complex<float>* w);
     void forward(const float* frame, std::complex<float>* spec);
     void inverse(const std::complex<float>* spec, float* frame);
 
-    std::shared_ptr<DfnModel> model;
     DfnNet net;
 
     int channels = 1;
@@ -91,8 +125,9 @@ private:
     static constexpr int kWarmHops = 6; // its voice is used after this many (its memory has filled by then)
 
     // STFT
-    std::vector<float> window;                             // Vorbis window, as libDF
-    std::vector<std::complex<float>> roots, work, workOut; // FFT twiddles and scratch
+    std::vector<float> window;                            // Vorbis window, as libDF
+    std::vector<std::complex<float>> roots, rootsInverse; // FFT twiddles, forward and inverse
+    std::vector<std::complex<float>> work, workOut;       // FFT scratch
 
     // ERB bands: the band of each bin, and the first bin of each band (plus the end)
     std::vector<int> bandOf;
@@ -118,8 +153,9 @@ private:
     std::vector<std::vector<std::complex<float>>> past;
     int pastPos = 0;
 
-    // per frame: the middle's spectrum, its cleaned version, a channel's cleaned version, the deep-filter taps
-    std::vector<std::complex<float>> Xm, Ym, Yc, coef;
+    // per frame: the middle's spectrum, its cleaned version, the change between them, a channel's cleaned version, the
+    // deep-filter taps
+    std::vector<std::complex<float>> Xm, Ym, change, Yc, coef;
     std::vector<float> fe, mask, frame;  // ERB features, the network's band gains, an output frame
     std::vector<std::complex<float>> fs; // complex features
 };

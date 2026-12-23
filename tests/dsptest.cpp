@@ -6,6 +6,7 @@
 // env:   STATE_OUT=f / STATE_IN=f   write / read the project state after / before processing
 //        LEARN=a,b                  press Learn at these sample positions
 
+#include "../src/common/AlfredParams.h"
 #include "../src/dsp/AlfredDsp.h"
 #include <cstdio>
 #include <cstdlib>
@@ -20,27 +21,10 @@ int main(int argc, char** argv)
     }
     const double sr = std::atof(argv[3]);
     const int bs = std::atoi(argv[4]);
-    double s[26] = { 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 50, 0, 0, 0, 0 };
-    for (int i = 5; i < argc && i - 4 <= 25; ++i)
-        s[i - 4] = std::atof(argv[i]);
-    AlfredDsp::Params p;
-    p.signalDb = s[1];
-    p.noiseDb = s[2];
-    p.reverbDb = s[3];
-    p.power = s[4] >= 0.5;
-    p.solo = (int)s[5];
-    p.muteSignal = s[6] >= 0.5;
-    p.muteNoise = s[7] >= 0.5;
-    p.muteReverb = s[8] >= 0.5;
-    p.noiseThrDb = s[10];
-    p.tonalThrDb = s[11];
-    for (int b = 0; b < 5; ++b)
-        p.bandThrDb[b] = s[12 + b];
-    p.enhance = s[17];
-    p.delta = (int)s[19];
-    p.sfx = s[20] >= 0.5;
-    p.preserve = s[21];
-    p.analyzer = s[22] >= 0.5 && s[23] >= 0.5;
+    AlfredParams::Values values;
+    for (int i = 5; i < argc && AlfredParams::Values::valid(i - 4); ++i)
+        values[i - 4] = std::atof(argv[i]);
+    const AlfredDsp::Params p = values.forEngine();
 
     AlfredDsp dsp;
     dsp.prepare(sr);
@@ -79,7 +63,7 @@ int main(int argc, char** argv)
             l1 = -1;
         }
         const int m = (int)((n - pos < bs) ? (n - pos) : bs);
-        dsp.block(p, true, false, false);
+        dsp.block(p, true, false);
         for (int i = 0; i < m; ++i)
         {
             double l = (double)in[(size_t)(pos + i) * 2], r = (double)in[(size_t)(pos + i) * 2 + 1];

@@ -10,10 +10,20 @@
 //   voice gate      pitch detection with look-ahead (Voice mode)
 //   Enhance         a tone curve towards clean studio speech (Voice) or a fixed curve (SFX)
 //
+// The engine is split over these files (all in src/dsp):
+//   AlfredDsp.cpp       setup, parameters, noise estimate helpers, the audio loop, the project state
+//   AlfredDspFrame.cpp  one frame, step by step
+//   AlfredDspTuning.h   the numbers that shape the sound
+//   RoomFilter, EnhanceCurve, Fft, DspMath   parts with a job of their own
+//
 // The arithmetic is fixed: tests/dsp_regress checks every build against stored checksums, so renders stay bit-identical
 // across versions.
 
 #pragma once
+
+#include "EnhanceCurve.h"
+#include "Fft.h"
+#include "RoomFilter.h"
 
 #include <atomic>
 #include <cstdint>
@@ -22,7 +32,7 @@
 class AlfredDsp
 {
 public:
-    // Everything the user sets (the host parameters). the user sets (the host parameters)
+    // Everything the user sets (the host parameters)
     struct Params
     {
         double signalDb = 0, noiseDb = 0, reverbDb = 0; // -60 .. +24
@@ -47,11 +57,9 @@ public:
     double sampleRate() const { return srate; }
 
     // Once per audio block, before the samples.
-    //   playing           the host's transport is running
-    //   enhanceByNetwork  a network does the enhancing, so the classic Enhance steps aside (always false since
-    //                     0.55, when Restore and Sidon were removed)
-    //   neuralVoice       the neural engine already delivers the voice
-    void block(const Params& p, bool playing, bool enhanceByNetwork, bool neuralVoice);
+    //   playing      the host's transport is running
+    //   neuralVoice  the neural engine already delivers the voice
+    void block(const Params& p, bool playing, bool neuralVoice);
 
     // One stereo sample in, one out (delayed by latency()).
     void processSample(double& left, double& right);
@@ -90,22 +98,47 @@ public:
     const double* specNoise() const { return dA.data(); }
     const double* specReverb() const { return dR.data(); }
     const double* noisePrint() const { return eff.data(); }
-    const double* enhanceCurve() const { return enhc.data(); }
-    double enhanceAmount() const { return enh_amt; }
-    double enhanceLevel() const { return glev; }
+    const double* enhanceCurve() const { return enhance.curve().data(); }
+    double enhanceLevel() const { return enhance.level(); }
 
     // How far the noise estimate is pushed above its mean (the interface uses it to draw the print).
     static constexpr double OSUB = 1.2;
 
 private:
-    // ---- the steps (see AlfredDsp.cpp for what each one does)
-    void setup();
+    void setup(bool keepPrint = false);
     void freshStart();
     void updateParams(const Params& p);
     void serveRequests();
-    void frame();
 
-    // ---- helpers for the noise estimate, Enhance and the room filter
+    // ---- one frame, in the order of its steps (AlfredDspFrame.cpp)
+    // the voice band (80 Hz - 3.5 kHz) of one frame: sums over its bins
+    struct VoiceBand
+    {
+        double amplitude = 0, power = 0, noise = 0; // of the noise-reduced sound, of the input, of the noise estimate
+    };
+
+    void frame();
+    void analyzeInput();
+    double sumPower();
+    void learnPrint();
+    void trackNoise(double total);
+    void detectHits();
+    VoiceBand estimateSnr();
+    void smoothSnr();
+    void applyPresence();
+    void followReverb();
+    void detectVoice(const VoiceBand& band);
+    void storeInLine(const VoiceBand& band);
+    void closeNoiseWindow();
+    void updateTonalWeights();
+    double updateGate();
+    void synthesize(double gate);
+    void writeOutput();
+
+    // enough frames of real signal since the last digital silence (or start) for the noise tracker
+    bool tracking() const { return fsil > 4; }
+
+    // ---- helpers for the noise estimate
     void tonalSlice(const double* src, double* dst, int k0, int cnt);
     double bandDb(double f) const;
     void steadyPrint(int k0, int cnt);
@@ -113,16 +146,13 @@ private:
     void effRange(int k0, int cnt);
     void anzRange(int k0, int cnt);
     void buildProfile();
-    void enhRebuild();
     void propSmooth(const double* src, double* dst, double rel, int wmin);
-    void wpeReset();
-    void wpeChan(double* f, double* h, double* g, double* pm, double* lv, double* lt, double* q, bool on, bool upd);
 
     // ---- settings
     Params par;                          // the parameters of the last block
     double srate = 48000;                // sample rate
     int NL = 2048, nb = 1025, hop = 512; // frame length (FFT size), number of bins, hop (NL / 4)
-    double enhz = 0;                     // Hz per bin
+    Fft fft;                             // the FFT of that length
 
     // ---- signal buffers (ring buffers of NL samples, spectra as interleaved re/im)
     std::vector<double> inL, inR;   // analysis input
@@ -178,18 +208,10 @@ private:
     double kapmin = 0, kapmax = 0, rvdi = 1, rvup = 1, rvdn = 1; // decay limits, 1 / rvd, learning steps
     double a_rv = 0, a_pk = 0; // release of the smoothed spectrum, decay of the peak hold
 
-    // ---- room filter (WPE)
-    std::vector<double> whl, whr;           // spectrum history per channel (WHN frames)
-    std::vector<double> wgl, wgr;           // filter taps per bin
-    std::vector<double> wpl, wpr;           // their inverse correlation matrices
-    std::vector<double> wvl, wvr, wtl, wtr; // smoothed and long-term level of the dry sound
-    std::vector<double> wql, wqr2;          // prediction of this frame (the late reverb), per channel
-    std::vector<double> wbr, wbi, wqr, wqi; // scratch: past values, gain vector
-    std::vector<double*> wtp;               // the past frames the filter listens to
-    std::vector<double> wna;                // noise estimate per bin (the filter learns only well above it)
-    int wk0 = 2, wk1 = 2, wn = 1;           // first and last bin, number of bins
-    int whp = 0, wph = 0;                   // position in the history, update phase
-    bool wmono = false;                     // both channels are the same (worked out once)
+    // ---- parts with their own state
+    RoomFilter room;         // takes out late reverb (Voice mode)
+    std::vector<double> wna; // noise estimate per bin (the room filter learns only well above it)
+    EnhanceCurve enhance;    // the Enhance tone curve and word levels
 
     // ---- voice detection, gate and look-ahead line (lk + 1 frames)
     std::vector<double> rgs, rrh, rpw;      // line: signal gain, reverb share, power
@@ -204,15 +226,8 @@ private:
     int vdist = 100000, vrun = 0;           // frames since a voiced frame in the line, voiced frames in a row
     int vsince = 100000, vsust = 0;         // frames since a clear pitch, how long a voice may carry on without one
     double vv = 0;                          // the gate, 0..1
-    double vprev = 0, vlag = 0, vact = 0;   // last frame voiced, its pitch lag, a voice is active
-
-    // ---- Enhance (Voice mode works in ENB third-octave bands)
-    std::vector<int> ebi;                // band of each bin
-    std::vector<double> eacc, elt, ewid; // voice power per band this frame, long-term tone, bins per band
-    std::vector<double> ecr, ecs, ENT;   // correction per band (raw, smoothed), target tone
-    std::vector<double> enhc;            // the Enhance curve per bin (dB)
-    int ecount = 0, emode = -1;          // voiced frames heard, mode the curve was built for
-    double lsh = 0, llg = 0, glev = 0;   // level of the words: short-term power, long-term (dB), level correction (dB)
+    bool vprev = false, vact = false;       // the last frame was voiced, a voice is active
+    int vlag = 0;                           // its pitch lag
 
     // ---- output, meters, analyzer
     std::vector<double> dI, dS, dA, dR; // analyzer: input, Signal, Noise, Reverb (smoothed power per bin)
@@ -232,5 +247,4 @@ private:
     double tr_glob = 1, tr_loc = 0; // Preserve Transients: 0..100 % and 100..200 % of the knob, as 0..1
     double tr_frac = 0.5;           // how much of a hit is kept, from Preserve Transients
     double thn = 1, tht = 1;        // noise and tonal threshold as power factors
-    bool enhByNetwork = false;      // a network does the enhancing (unused since 0.55)
 };

@@ -27,24 +27,25 @@ static juce::Typeface::Ptr builtInTypeface(bool mono, bool bold)
 }
 
 // A font of the given line height from one of the built-in faces.
-static juce::Font builtInFont(float height, bool mono, bool bold, bool underline)
+static juce::Font builtInFont(float height, bool mono, bool bold)
 {
-    return juce::Font(juce::FontOptions()
-                          .withTypeface(builtInTypeface(mono, bold))
-                          .withHeight(juce::jmax(1.0f, height))
-                          .withUnderline(underline));
+    return juce::Font(
+        juce::FontOptions().withTypeface(builtInTypeface(mono, bold)).withHeight(juce::jmax(1.0f, height)));
 }
 
 // =====================================================================================================================
 // Color and frame
 // =====================================================================================================================
 
-void Canvas::color(int rgb, double alpha)
+// The current color as a JUCE colour (alpha clamped to 0..1 and rounded to 8 bits).
+juce::Colour Canvas::colour() const
 {
-    cr = (rgb >> 16 & 255) / 255.0;
-    cg = (rgb >> 8 & 255) / 255.0;
-    cb = (rgb & 255) / 255.0;
-    ca = alpha;
+    return juce::Colour(opaque()).withAlpha((float)juce::jlimit(0.0, 1.0, ca));
+}
+
+int Canvas::alpha256() const
+{
+    return (int)std::lround(colour().getFloatAlpha() * 256.0f);
 }
 
 void Canvas::begin(juce::Image& img)
@@ -70,13 +71,11 @@ void Canvas::end()
 // Direct drawing
 // =====================================================================================================================
 
-// Blends n pixels of one row with the color c8 (0xffRRGGBB) at coverage a256 (0..256, 256 = opaque).
+// Blends n pixels of one row, from p on, with the color c8 (0xffRRGGBB) at coverage a256 (0..256, 256 = opaque).
 // The image is opaque (alpha 255 everywhere), so blending only touches the three colors. Red and blue are blended
 // together in one 32-bit multiply (they sit 16 bits apart), green on its own.
-inline void Canvas::blendSpan(int px, int py, int n, juce::uint32 c8, int a256)
+inline void Canvas::blendSpan(juce::uint32* p, int n, juce::uint32 c8, int a256)
 {
-    auto* p = (juce::uint32*)(void*)bits->getPixelPointer(px, py);
-
     // fully opaque: just write
     if (a256 >= 256)
     {
@@ -102,7 +101,7 @@ inline void Canvas::blendPixel(int px, int py, juce::uint32 c8, int a256)
 {
     if (px < 0 || py < 0 || px >= bits->width || py >= bits->height || a256 <= 0)
         return;
-    blendSpan(px, py, 1, c8, a256);
+    blendSpan(pixelAt(px, py), 1, c8, a256);
 }
 
 // A filled rectangle in whole pixels, clipped to the image.
@@ -116,25 +115,21 @@ void Canvas::fillRectDirect(int x0, int y0, int w, int h)
     if (x1 <= x0 || y1 <= y0)
         return;
 
-    const juce::Colour c = colour();
-    const juce::uint32 c8 =
-        0xff000000u | ((juce::uint32)c.getRed() << 16) | ((juce::uint32)c.getGreen() << 8) | (juce::uint32)c.getBlue();
-    const int a256 = (int)std::lround(c.getFloatAlpha() * 256.0f);
+    const juce::uint32 c8 = opaque();
+    const int a256 = alpha256();
     if (a256 <= 0)
         return;
 
     for (int yy = y0; yy < y1; ++yy)
-        blendSpan(x0, yy, x1 - x0, c8, a256);
+        blendSpan(pixelAt(x0, yy), x1 - x0, c8, a256);
 }
 
 // An anti-aliased line, one pixel wide (Xiaolin Wu's algorithm). Coordinates are pixel centers.
 // The line is walked along its longer axis; at each step the two pixels across it share the coverage.
 void Canvas::lineDirect(double x1, double y1, double x2, double y2)
 {
-    const juce::Colour c = colour();
-    const juce::uint32 c8 =
-        0xff000000u | ((juce::uint32)c.getRed() << 16) | ((juce::uint32)c.getGreen() << 8) | (juce::uint32)c.getBlue();
-    const double al = (double)c.getFloatAlpha() * 256.0;
+    const juce::uint32 c8 = opaque();
+    const double al = (double)colour().getFloatAlpha() * 256.0;
     if (al <= 0)
         return;
 
@@ -191,44 +186,29 @@ void Canvas::lineDirect(double x1, double y1, double x2, double y2)
     }
 }
 
-// The current color as a JUCE colour (each channel rounded to 8 bits, alpha clamped to 0..1).
-juce::Colour Canvas::colour() const
-{
-    auto c = [](double v)
-    {
-        return (juce::uint8)juce::jlimit(0, 255, (int)std::lround(v * 255.0));
-    };
-    const float al = (float)juce::jlimit(0.0, 1.0, ca);
-    return juce::Colour(c(cr), c(cg), c(cb), al);
-}
-
 // =====================================================================================================================
 // Shapes
 // =====================================================================================================================
 
-// Filled rectangles go straight into the pixels; outlines go through JUCE.
-void Canvas::rect(double rx, double ry, double w, double h, bool fill)
+// Rectangles go straight into the pixels.
+void Canvas::rect(double rx, double ry, double w, double h)
 {
     if (!gr || w <= 0 || h <= 0)
         return;
 
     const juce::Rectangle<int> rc((int)std::floor(rx), (int)std::floor(ry), (int)w, (int)h);
-    if (fill && direct)
+    if (direct)
     {
         fillRectDirect(rc.getX(), rc.getY(), rc.getWidth(), rc.getHeight());
         return;
     }
 
     gr->setColour(colour());
-    if (fill)
-        gr->fillRect(rc);
-    else
-        gr->drawRect(rc, 1);
+    gr->fillRect(rc);
 }
 
-// Lines are always anti-aliased; the flag is kept so calls read the same as before.
 // JUCE takes coordinates at pixel edges, so the fallback adds half a pixel to match the direct path.
-void Canvas::line(double x1, double y1, double x2, double y2, bool)
+void Canvas::line(double x1, double y1, double x2, double y2)
 {
     if (!gr)
         return;
@@ -243,7 +223,7 @@ void Canvas::line(double x1, double y1, double x2, double y2, bool)
 }
 
 // Circles, arcs, rounded rectangles and triangles go through JUCE (they are rare and need the smooth edges).
-void Canvas::circle(double cx, double cy, double rad, bool fill, bool)
+void Canvas::circle(double cx, double cy, double rad, bool fill)
 {
     if (!gr || rad <= 0)
         return;
@@ -256,7 +236,7 @@ void Canvas::circle(double cx, double cy, double rad, bool fill, bool)
         gr->drawEllipse(fx - fr, fy - fr, fr * 2, fr * 2, 1.0f);
 }
 
-void Canvas::arc(double cx, double cy, double rad, double a1, double a2, bool)
+void Canvas::arc(double cx, double cy, double rad, double a1, double a2)
 {
     if (!gr || rad <= 0)
         return;
@@ -267,7 +247,7 @@ void Canvas::arc(double cx, double cy, double rad, double a1, double a2, bool)
     gr->strokePath(p, juce::PathStrokeType(1.0f));
 }
 
-void Canvas::roundrect(double rx, double ry, double w, double h, double rad, bool)
+void Canvas::roundrect(double rx, double ry, double w, double h, double rad)
 {
     if (!gr || w <= 0 || h <= 0)
         return;
@@ -307,7 +287,7 @@ const juce::Font& Canvas::currentFont()
     if (cur > 0 && cur < 32 && fonts[cur].valid)
         return fonts[cur].font;
     if (!defaultFont)
-        defaultFont = std::make_unique<juce::Font>(builtInFont(13.0f, false, false, false));
+        defaultFont = std::make_unique<juce::Font>(builtInFont(13.0f, false, false));
     return *defaultFont;
 }
 
@@ -326,7 +306,7 @@ void Canvas::defineFont(int idx, bool mono, double size, bool bold)
     f.generation = ++fontGeneration;
 
     // the size is the line height (ascent + descent)
-    f.font = builtInFont((float)size, mono, bold, false);
+    f.font = builtInFont((float)size, mono, bold);
     f.valid = true;
 }
 
@@ -365,30 +345,22 @@ Canvas::TextEntry& Canvas::textEntry(const std::string& s)
     return it->second;
 }
 
-void Canvas::measure(const std::string& s, double& w, double& h)
+Canvas::Size Canvas::measure(const std::string& s)
 {
     const auto& e = textEntry(s);
-    w = e.w;
-    h = e.h;
+    return { e.w, e.h };
 }
 
-double Canvas::textWidth(const std::string& s)
-{
-    return textEntry(s).w;
-}
-
-// Draws text at the pen and moves the pen on. Without the direct path JUCE fills the outline; with it, the coverage
+// Without the direct path JUCE fills the outline; with it, the coverage
 // mask is made once and then blended into the pixels.
-void Canvas::text(const std::string& s)
+void Canvas::textAt(const std::string& s, double x, double y)
 {
-    auto& e = textEntry(s);
-    const double tx = x;
-    x += e.w;
     if (!gr || s.empty())
         return;
+    auto& e = textEntry(s);
 
     // the baseline start, in whole pixels (so a text looks the same wherever it is drawn)
-    const int ox = (int)std::floor(tx), oy = (int)std::floor(y + (double)e.asc);
+    const int ox = (int)std::floor(x), oy = (int)std::floor(y + (double)e.asc);
     if (!direct)
     {
         gr->setColour(colour());
@@ -423,10 +395,8 @@ void Canvas::text(const std::string& s)
     if (e.cov.empty())
         return;
 
-    const juce::Colour c = colour();
-    const juce::uint32 c8 =
-        0xff000000u | ((juce::uint32)c.getRed() << 16) | ((juce::uint32)c.getGreen() << 8) | (juce::uint32)c.getBlue();
-    const int al = (int)std::lround(c.getFloatAlpha() * 256.0f);
+    const juce::uint32 c8 = opaque();
+    const int al = alpha256();
     if (al <= 0)
         return;
 
@@ -434,11 +404,14 @@ void Canvas::text(const std::string& s)
     const int x0 = ox + e.mx, y0 = oy + e.my;
     const int i0 = juce::jmax(0, -x0), i1 = juce::jmin(e.mw, bits->width - x0);
     const int j0 = juce::jmax(0, -y0), j1 = juce::jmin(e.mh, bits->height - y0);
+    if (i0 >= i1)
+        return;
     for (int j = j0; j < j1; ++j)
     {
         const juce::uint8* cv = e.cov.data() + (size_t)j * (size_t)e.mw;
+        juce::uint32* row = pixelAt(x0 + i0, y0 + j) - i0;
         for (int i = i0; i < i1; ++i)
             if (const int cvv = cv[i])
-                blendSpan(x0 + i, y0 + j, 1, c8, (al * (cvv + (cvv >> 7))) >> 8);
+                blendSpan(row + i, 1, c8, (al * (cvv + (cvv >> 7))) >> 8);
     }
 }

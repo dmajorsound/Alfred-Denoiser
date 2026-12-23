@@ -4,8 +4,6 @@
 
 #include <cstring>
 
-#include "../dsp/AlfredDsp.h"
-
 // =====================================================================================================================
 // Window
 // =====================================================================================================================
@@ -74,14 +72,14 @@ void AlfredEditor::updateMouse(const juce::MouseEvent& e)
 void AlfredEditor::mouseMove(const juce::MouseEvent& e)
 {
     updateMouse(e);
-    lastInputAt = juce::Time::getMillisecondCounterHiRes();
+    noteInput();
 }
 
 // moves and drags are drawn with the next frame
 void AlfredEditor::mouseDrag(const juce::MouseEvent& e)
 {
     updateMouse(e);
-    lastInputAt = juce::Time::getMillisecondCounterHiRes();
+    noteInput();
 }
 
 void AlfredEditor::mouseExit(const juce::MouseEvent& e)
@@ -95,14 +93,14 @@ void AlfredEditor::mouseDown(const juce::MouseEvent& e)
     buttons = (e.mods.isLeftButtonDown() ? 1 : 0) | (e.mods.isRightButtonDown() ? 2 : 0) |
               (e.mods.isMiddleButtonDown() ? 64 : 0);
     updateMouse(e);
-    lastInputAt = juce::Time::getMillisecondCounterHiRes();
-    frame_(true); // a click is seen at once, even between two frames
+    noteInput();
+    drawFrame(true); // a click is seen at once, even between two frames
 }
 
 // The release is drawn at once too, while the view still sees the button held, so it notices the release.
 void AlfredEditor::mouseUp(const juce::MouseEvent& e)
 {
-    frame_(true);
+    drawFrame(true);
     buttons = 0;
     updateMouse(e);
 }
@@ -141,22 +139,27 @@ bool AlfredEditor::keyPressed(const juce::KeyPress& k)
 // Frames
 // =====================================================================================================================
 
-void AlfredEditor::frame_(bool forced)
+// Frames are paced (see PluginEditor.h): 60 a second while the mouse is busy, 30 otherwise, and a frame that takes long
+// to draw is followed by a longer pause.
+bool AlfredEditor::tooEarly(double now) const
+{
+    const bool busy = now - lastInputAt < 600.0;
+    const double gap = juce::jmax(busy ? 15.0 : 31.0, lastFrameMs * 4.0);
+    return now - lastFrameAt < gap;
+}
+
+void AlfredEditor::drawFrame(bool forced)
 {
     // nothing is drawn while the window is not on screen
     if (!isShowing())
         return;
 
-    // pace the frames (see PluginEditor.h); the cost of this frame is measured on the way out
     const double now = juce::Time::getMillisecondCounterHiRes();
-    if (!forced)
-    {
-        const bool busy = now - lastInputAt < 600.0;
-        const double gap = juce::jmax(busy ? 15.0 : 31.0, lastFrameMs * 4.0);
-        if (now - lastFrameAt < gap)
-            return;
-    }
+    if (!forced && tooEarly(now))
+        return;
     lastFrameAt = now;
+
+    // the cost of this frame is measured on the way out, wherever that is
     struct Cost
     {
         AlfredEditor& e;
@@ -164,65 +167,11 @@ void AlfredEditor::frame_(bool forced)
         ~Cost() { e.lastFrameMs = juce::Time::getMillisecondCounterHiRes() - t0; }
     } cost{ *this, now };
 
-    // a newer release on GitHub? The footer shows it; a click downloads it (or opens the page)
-    if (!updFound && UpdateCheck::state(updA, updB, updPage) == 1)
-        updFound = true;
+    const AlfredView::Info info = collectInfo();
 
-    // what the view needs to know about the plug-in
-    AlfredView::Info info;
-    info.neural = proc.extNeural.load();
-    info.version = JucePlugin_VersionString;
-    {
-        // "0.51.0" -> "0.51 beta"
-        juce::String v(JucePlugin_VersionString);
-        if (v.endsWith(".0"))
-            v = v.dropLastCharacters(2);
-        info.version = (v + " beta").toStdString();
-    }
-    // the error log: how many errors and warnings are new, and its entries while its panel is open
-    {
-        auto& log = ErrorLog::get();
-        info.logUnseen = log.unseen();
-        if (view.logOpen())
-        {
-            const auto all = log.list();
-            for (auto it = all.rbegin(); it != all.rend(); ++it)
-                info.log.push_back(
-                    { it->level, juce::Time(it->time).formatted("%d %b %H:%M").toStdString(), it->text.toStdString() });
-        }
-    }
-
-    // a failed update download goes into the log as well
-    {
-        juce::String err;
-        const int dl = UpdateDownload::get().status(nullptr, nullptr, &err);
-        if (dl == UpdateDownload::kFailed && lastUpdDl != UpdateDownload::kFailed)
-            ErrorLog::get().add(ErrorLog::kWarning, "The update download failed: " + err);
-        lastUpdDl = dl;
-    }
-
-    if (updFound)
-    {
-        info.update = true;
-        info.updA = updA;
-        info.updB = updB;
-        double prog = 0.0;
-        info.updDl = UpdateDownload::get().status(&prog);
-        info.updProg = prog;
-        info.updTip = updateTip(updA, updB).toStdString();
-    }
-
-    // the images, in physical pixels; a new size means a new pair, and everything counts as changed
-    const int pw = juce::jmax(1, juce::roundToInt(getWidth() * lastScale));
-    const int ph = juce::jmax(1, juce::roundToInt(getHeight() * lastScale));
-    bool all = false;
-    if (!frame.isValid() || frame.getWidth() != pw || frame.getHeight() != ph)
-    {
-        frame = juce::Image(juce::Image::ARGB, pw, ph, false, juce::SoftwareImageType());
-        shown = juce::Image(juce::Image::ARGB, pw, ph, false, juce::SoftwareImageType());
-        frame.clear(frame.getBounds(), juce::Colours::black);
-        all = true;
-    }
+    // the images, in physical pixels
+    const int pw = pixels(getWidth()), ph = pixels(getHeight());
+    const bool everything = prepareImages(pw, ph);
 
     input.cap = (input.cap & ~3) | (buttons & 3);
 
@@ -234,80 +183,142 @@ void AlfredEditor::frame_(bool forced)
         pendingH = 0;
     const int layoutPh = pendingH > 0 ? juce::roundToInt(pendingH * lastScale) : 0;
 
-    // draw the frame
     canvas.begin(frame);
     view.frame(canvas, pw, ph, input, *this, info, layoutPh);
     canvas.end();
 
-    // Why the window follows the layout (2026-11-25, 0.30): with the spectrum folded the window holds only the
-    // controls.
-    // the layout says how tall it wants to be (spectrum folded or open, Basic or Expert tab);
-    // when that changes, the window takes that height at its current width
-    if (!inPaint && view.wantKey() != lastWantKey && view.wantHeight() > 0)
+    if (!inPaint && followLayout(now))
     {
-        lastWantKey = view.wantKey();
-        const int w = getWidth();
-        const int h = juce::jlimit(200, 2400, juce::roundToInt(view.wantHeight() * (double)w / 664.0));
-        if (h != getHeight())
-        {
-            pendingH = h;
-            pendingSince = now;
-            setSize(w, h);
-            // draw at once for the new layout, so the old one is never shown in the new size
-            frame_(true);
-            return;
-        }
+        // draw at once for the new layout, so the old one is never shown in the new size
+        drawFrame(true);
+        return;
     }
 
-    // Why (2026-11-23, 0.29 "faster drawing"): only the changed area is repainted, and nothing while the window is
-    // hidden.
-    // Only what changed since the last frame goes to the screen: the new frame is compared with the one that is
-    // showing, row by row. A still picture costs no repaint at all, moving meters only their own area.
-    int x0 = pw, x1 = -1, y0 = ph, y1 = -1;
-    {
-        juce::Image::BitmapData a(frame, juce::Image::BitmapData::readOnly);
-        juce::Image::BitmapData b(shown, juce::Image::BitmapData::readWrite);
-        const size_t rowBytes = (size_t)pw * (size_t)a.pixelStride;
-        for (int yy = 0; yy < ph; ++yy)
-        {
-            const juce::uint8* ra = a.getLinePointer(yy);
-            juce::uint8* rb = b.getLinePointer(yy);
-            if (!all && std::memcmp(ra, rb, rowBytes) == 0)
-                continue;
-
-            // the row changed: find where, from both ends
-            if (!all && a.pixelStride == 4)
-            {
-                const auto* pa = (const juce::uint32*)(const void*)ra;
-                const auto* pb = (const juce::uint32*)(const void*)rb;
-                int l = 0, r = pw - 1;
-                while (l < pw && pa[l] == pb[l])
-                    ++l;
-                while (r > l && pa[r] == pb[r])
-                    --r;
-                x0 = juce::jmin(x0, l);
-                x1 = juce::jmax(x1, r);
-            }
-            else
-            {
-                x0 = 0;
-                x1 = pw - 1;
-            }
-            y0 = juce::jmin(y0, yy);
-            y1 = yy;
-            std::memcpy(rb, ra, rowBytes); // the shown image catches up
-        }
-    }
-
-    // repaint the changed area (in points, a pixel wider on each side for rounding)
-    if (y1 < 0 || inPaint)
+    const juce::Rectangle<int> changed = takeOverChanges(everything);
+    if (changed.isEmpty() || inPaint)
         return;
 
+    // repaint the changed area (in points, a pixel wider on each side for rounding)
     const float inv = 1.0f / lastScale;
-    repaint(juce::Rectangle<int>::leftTopRightBottom(
-                (int)std::floor((float)x0 * inv) - 1, (int)std::floor((float)y0 * inv) - 1,
-                (int)std::ceil((float)(x1 + 1) * inv) + 1, (int)std::ceil((float)(y1 + 1) * inv) + 1)
+    repaint(juce::Rectangle<int>::leftTopRightBottom((int)std::floor((float)changed.getX() * inv) - 1,
+                                                     (int)std::floor((float)changed.getY() * inv) - 1,
+                                                     (int)std::ceil((float)changed.getRight() * inv) + 1,
+                                                     (int)std::ceil((float)changed.getBottom() * inv) + 1)
                 .getIntersection(getLocalBounds()));
+}
+
+// The version as the interface and the support mail show it: "0.51.0" -> "0.51 beta".
+juce::String AlfredEditor::versionText()
+{
+    juce::String v(JucePlugin_VersionString);
+    if (v.endsWith(".0"))
+        v = v.dropLastCharacters(2);
+    return v + " beta";
+}
+
+// What the view needs to know about the plug-in, the error log and the update.
+AlfredView::Info AlfredEditor::collectInfo()
+{
+    AlfredView::Info info;
+    info.neural = proc.extNeural.load();
+    info.version = versionText().toStdString();
+
+    // the state of the update download; a failed one goes into the log
+    juce::String err;
+    info.updDl = UpdateDownload::get().status(&info.updProg, nullptr, &err);
+    if (info.updDl == UpdateDownload::kFailed && lastUpdDl != UpdateDownload::kFailed)
+        ErrorLog::get().add(ErrorLog::kWarning, "The update download failed: " + err);
+    lastUpdDl = info.updDl;
+
+    // the error log: how many errors are new, and its entries while its panel is open
+    auto& log = ErrorLog::get();
+    info.logUnseen = log.unseen();
+    if (view.logOpen())
+    {
+        const auto all = log.list();
+        for (auto it = all.rbegin(); it != all.rend(); ++it)
+            info.log.push_back(
+                { it->level, juce::Time(it->time).formatted("%d %b %H:%M").toStdString(), it->text.toStdString() });
+    }
+
+    // a newer release on GitHub? The footer shows it; a click downloads it (or opens the page)
+    if (!updFound && UpdateCheck::state(updA, updB, updPage) == 1)
+        updFound = true;
+    info.update = updFound;
+    info.updA = updA;
+    info.updB = updB;
+    return info;
+}
+
+// The two images in the window's size: the one being drawn, and the one on screen.
+bool AlfredEditor::prepareImages(int width, int height)
+{
+    if (frame.isValid() && frame.getWidth() == width && frame.getHeight() == height)
+        return false;
+    frame = juce::Image(juce::Image::ARGB, width, height, false, juce::SoftwareImageType());
+    shown = juce::Image(juce::Image::ARGB, width, height, false, juce::SoftwareImageType());
+    frame.clear(frame.getBounds(), juce::Colours::black);
+    return true;
+}
+
+// Why the window follows the layout (2026-11-25, 0.30): with the spectrum folded the window holds only the
+// controls.
+// The layout says how tall it wants to be (spectrum folded or open, Basic or Expert tab); when that changes, the
+// window takes that height at its current width.
+bool AlfredEditor::followLayout(double now)
+{
+    if (view.wantKey() == lastWantKey || view.wantHeight() <= 0)
+        return false;
+
+    lastWantKey = view.wantKey();
+    const int w = getWidth();
+    const int h = juce::jlimit(200, 2400, juce::roundToInt(view.wantHeight() * (double)w / AlfredView::kWidth));
+    if (h == getHeight())
+        return false;
+
+    pendingH = h;
+    pendingSince = now;
+    setSize(w, h);
+    return true;
+}
+
+// Why (2026-11-23, 0.29 "faster drawing"): only the changed area is repainted, and nothing while the window is
+// hidden.
+// Only what changed since the last frame goes to the screen: the new frame is compared with the one that is
+// showing, row by row. A still picture costs no repaint at all, moving meters only their own area.
+juce::Rectangle<int> AlfredEditor::takeOverChanges(bool everything)
+{
+    const juce::Image::BitmapData a(frame, juce::Image::BitmapData::readOnly);
+    juce::Image::BitmapData b(shown, juce::Image::BitmapData::readWrite);
+    const int pw = a.width, ph = a.height;
+    const size_t rowBytes = (size_t)pw * (size_t)a.pixelStride;
+
+    int x0 = pw, x1 = 0, y0 = ph, y1 = 0; // right and bottom are one past the last pixel
+    for (int yy = 0; yy < ph; ++yy)
+    {
+        const juce::uint8* ra = a.getLinePointer(yy);
+        juce::uint8* rb = b.getLinePointer(yy);
+        if (!everything && std::memcmp(ra, rb, rowBytes) == 0)
+            continue;
+
+        // the row changed: find where, from both ends
+        int l = 0, r = pw;
+        if (!everything && a.pixelStride == 4)
+        {
+            const auto* pa = (const juce::uint32*)(const void*)ra;
+            const auto* pb = (const juce::uint32*)(const void*)rb;
+            while (l < pw && pa[l] == pb[l])
+                ++l;
+            while (r > l + 1 && pa[r - 1] == pb[r - 1])
+                --r;
+        }
+        x0 = juce::jmin(x0, l);
+        x1 = juce::jmax(x1, r);
+        y0 = juce::jmin(y0, yy);
+        y1 = yy + 1;
+        std::memcpy(rb, ra, rowBytes); // the shown image catches up
+    }
+    return y1 == 0 ? juce::Rectangle<int>() : juce::Rectangle<int>::leftTopRightBottom(x0, y0, x1, y1);
 }
 
 // Shows the last frame. The screen's pixel density is learned here (it changes when the window moves to another
@@ -324,18 +335,16 @@ void AlfredEditor::paint(juce::Graphics& g)
 
     // the window has a new size the last frame was not drawn for (a tab change, the host resizing it): draw a
     // frame for this size now, instead of stretching the old picture to fit
-    const int pw = juce::jmax(1, juce::roundToInt(getWidth() * lastScale)),
-              ph = juce::jmax(1, juce::roundToInt(getHeight() * lastScale));
-    if (!shown.isValid() || shown.getWidth() != pw || shown.getHeight() != ph)
+    if (!shown.isValid() || shown.getWidth() != pixels(getWidth()) || shown.getHeight() != pixels(getHeight()))
     {
         inPaint = true;
-        frame_(true);
+        drawFrame(true);
         inPaint = false;
     }
 
     // the picture is drawn at its own size, never stretched; what it does not cover is window background
     const int bg = view.backgroundColor();
-    g.fillAll(juce::Colour((juce::uint8)(bg >> 16 & 255), (juce::uint8)(bg >> 8 & 255), (juce::uint8)(bg & 255)));
+    g.fillAll(juce::Colour(0xff000000u | (juce::uint32)bg));
     if (shown.isValid())
         g.drawImage(shown, juce::Rectangle<float>(0.0f, 0.0f, (float)shown.getWidth() / lastScale,
                                                   (float)shown.getHeight() / lastScale));
@@ -349,14 +358,13 @@ void AlfredEditor::paint(juce::Graphics& g)
 // OLAAF: a light red dot blinking every 0.7 s and "x.y is out" left of dmajorsound.com; a click downloads the installer
 // and opens it.
 // The update comes straight from GitHub (as in OLAAF). This is the tooltip for the note in the footer, worded for
-// where the download stands. It is cut to fit the hint line.
-juce::String AlfredEditor::updateTip(int a, int b)
+// where the download stands. It is cut to fit the hint line. Only asked for while the mouse is on the note: it looks at
+// the download folder on the disk (until 2026-12-23 that happened in every frame while an update was out).
+std::string AlfredEditor::updateTip()
 {
-    double prog = 0.0;
-    juce::File path;
     juce::String err;
-    const int dl = UpdateDownload::get().status(&prog, &path, &err);
-    const juce::String v = juce::String(a) + "." + juce::String(b);
+    const int dl = UpdateDownload::get().status(nullptr, nullptr, &err);
+    const juce::String v = juce::String(updA) + "." + juce::String(updB);
     const juce::String dir = UpdateDownload::get().folder().getFileName();
     const bool direct = UpdateCheck::asset().isNotEmpty(); // an installer for this system is in the release
 
@@ -373,7 +381,7 @@ juce::String AlfredEditor::updateTip(int a, int b)
 
     if (t.length() > 104)
         t = t.substring(0, 101) + "...";
-    return t;
+    return t.toStdString();
 }
 
 // A click on the note: download and install, install what is already downloaded, or open the release page when
@@ -512,10 +520,7 @@ void AlfredEditor::logSend()
         if (it->level >= ErrorLog::kWarning)
             recent.insert(0, ErrorLog::lineOf(*it).substring(0, 220));
 
-    juce::String v(JucePlugin_VersionString);
-    if (v.endsWith(".0"))
-        v = v.dropLastCharacters(2);
-    const juce::String subject = "Alfred " + v + " beta: error log";
+    const juce::String subject = "Alfred " + versionText() + ": error log";
     juce::String body;
     body << "Hello,\n\nsomething went wrong in Alfred.\n\n";
     if (f != juce::File())
