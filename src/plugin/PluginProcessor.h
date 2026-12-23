@@ -15,6 +15,7 @@
 
 #include <juce_audio_processors/juce_audio_processors.h>
 
+#include "../common/AlfredParams.h"
 #include "../dsp/AlfredDsp.h"
 #include "../neural/VoiceFront.h"
 #include "../neural/RateBridge.h"
@@ -22,15 +23,6 @@
 
 #include <array>
 #include <atomic>
-
-// The 25 host parameters, numbered as in every project saved so far (IDs "s1" .. "s25").
-struct AlfredParamInfo
-{
-    int index;
-    double def, lo, hi, step; // default, range and step
-    const char* label;
-    const char* choices; // "A|B|C", or nullptr for a number
-};
 
 class AlfredProcessor : public juce::AudioProcessor, private juce::AsyncUpdater
 {
@@ -74,19 +66,15 @@ public:
     // the host's bypass, linked to the power button
     juce::AudioProcessorParameter* getBypassParameter() const override { return bypassParam; }
 
-    // the table of all parameters (count gets the number of entries)
-    static const AlfredParamInfo* paramInfo(int& count);
-    static constexpr int kNumParams = 25;
-
     // ---- for the interface (message thread)
 
     AlfredDsp dsp; // read-only from the interface, except the learn / clear requests
 
     // parameter values in their own units (index 1..25)
-    double param(int index) const { return index >= 1 && index <= kNumParams ? values[index] : 0.0; }
+    double param(int index) const { return AlfredParams::Values::valid(index) ? values[index] : 0.0; }
     void setParam(int index, double v)
     {
-        if (index >= 1 && index <= kNumParams)
+        if (AlfredParams::Values::valid(index))
             values[index] = v;
     }
 
@@ -104,22 +92,34 @@ private:
     // the audio path for float and double buffers
     template <typename T>
     void process(juce::AudioBuffer<T>& buffer, bool bypassed);
+    template <typename T>
+    void runClassic(T* l, T* r, int n);
+    template <typename T>
+    void runWithFront(T* l, T* r, int n, bool power, bool neuralOn);
+    template <typename T>
+    void checkBlock(juce::AudioBuffer<T>& buffer, int channels, juce::int64 startTicks);
+    bool transportPlaying();
+    void reportLatencyChange();
 
-    void syncParamsFromHost();         // picks up what the host changed since the last block
-    void handleAsyncUpdate() override; // message thread: power/bypass link, latency
-    AlfredDsp::Params engineParams(bool power) const;
-
-    // a value in its own units to the host's 0..1 and back
-    double toNorm(int i, double v) const;
-    double fromNorm(int i, double n) const;
+    void syncParamsFromHost();                        // picks up what the host changed since the last block
+    void handleAsyncUpdate() override;                // message thread: power/bypass link, latency
+    void setAndNote(int index, double v);             // sets a value, so that syncParamsFromHost() takes it as known
+    void notifyHost(const std::vector<int>& indices); // tells the host the values of these parameters
 
     // ---- parameters
 
     // the exact values (the host's normalized floats can be a little off; a value the interface set stays exact)
-    double values[kNumParams + 1] = {};
-    std::vector<juce::RangedAudioParameter*> params;
-    std::vector<float> lastParam; // each parameter's host value as last seen (to notice the host's changes)
-    std::vector<char> inGesture;  // a change gesture is open with the host for this parameter
+    AlfredParams::Values values;
+
+    // the host's side of parameter i + 1
+    struct HostParam
+    {
+        juce::RangedAudioParameter* param;
+        float last;             // the host's value as last seen (to notice the host's changes)
+        bool inGesture = false; // a change gesture is open with the host
+    };
+    std::vector<HostParam> hostParams;
+    HostParam& hostParam(int index) { return hostParams[(size_t)(index - 1)]; }
     juce::AudioParameterBool* bypassParam = nullptr;
 
     // The power button and the host's bypass are one switch: whichever is changed, the other follows.
@@ -149,12 +149,12 @@ private:
     std::atomic<bool> linking{ false }; // set while one side follows the other (so it does not echo back)
 
     double srate = 48000.0;
-    bool powerNow = true; // power on and not bypassed by the host (this block)
 
     // ---- neural voice engine (Voice mode). It splits the input into the voice and the rest; the voice goes through
     // the classic engine, the rest comes back in at the level of the Noise fader. The network runs at 48 kHz; at any
     // other rate VoiceAtRate converts for it.
     void loadNeural();
+    static juce::Array<juce::File> neuralFolders(); // where its files may be, in the order they are looked for
 
     // the network sits in the signal path whenever its files are installed, in both modes, so switching between
     // Voice and SFX never changes the plug-in's delay
@@ -162,14 +162,14 @@ private:
     int neuralLatency() const { return frontInPath() ? atRate->latency() : 0; }
 
     // DeepFilterNet3, written out in C++: its weights are the only file it needs
-    std::shared_ptr<DfnModel> dfnModel;
     std::unique_ptr<DfnVoice> neural;
     bool neuralTried = false; // the weights are looked for once
     bool wasPlaying = false;  // the transport ran in the last block (a new start resets the network)
-    std::unique_ptr<VoiceAtRate<DfnVoice>> atRate;            // the network at the session's rate
-    std::unique_ptr<VoiceFront<VoiceAtRate<DfnVoice>>> front; // ... in front of the classic engine
-    std::vector<float> nIn[2];                                // a block of input for the network, per channel
-    std::vector<double> nCore[2]; // what the network hands to the classic engine, per channel
+    using NeuralAtRate = VoiceAtRate<DfnVoice>;
+    std::unique_ptr<NeuralAtRate> atRate;            // the network at the session's rate
+    std::unique_ptr<VoiceFront<NeuralAtRate>> front; // ... in front of the classic engine
+    std::vector<float> nIn[2];                       // a block of input for the network, per channel
+    std::vector<double> nCore[2];                    // what the network hands to the classic engine, per channel
 
     // ---- faults the audio thread noticed; it only counts them, the message thread writes them to the error log
     void logFaults();

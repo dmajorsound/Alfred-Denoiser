@@ -657,7 +657,7 @@ static void joinFft(std::complex<float>* out, int m, int step, const std::comple
     constexpr int kN = DfnVoice::kN;
     for (int k = 0; k < m; ++k)
     {
-        float tr[P], ti[P];
+        float tr[(size_t)P], ti[(size_t)P];
         for (int r = 0; r < P; ++r)
         {
             tr[r] = out[r * m + k].real();

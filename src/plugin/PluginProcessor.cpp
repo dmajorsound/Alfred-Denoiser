@@ -4,7 +4,9 @@
 #include "PluginEditor.h"
 #include "../ui/Presets.h"
 
+#include <algorithm>
 #include <cmath>
+#include <iterator>
 
 namespace
 {
@@ -20,57 +22,11 @@ namespace
     // the project state starts with these two numbers (see getStateInformation)
     constexpr uint32_t kStateMagic = 0x41464c44; // 'AFLD'
     constexpr int kStateVersion = 1;
-
-    // Why Noise starts at 0 dB (2026-11-25, 0.35): a new instance does nothing until a fader is moved (0.31 had started
-    // it at -21 dB).
-    // Why Analyzer off and Spectrum folded (2026-11-23, 0.28; 2026-11-25, 0.30 and 0.34): the analyzer costs work in
-    // the audio thread and interface time (frames about 3.5x faster without it); folded, the window holds only the
-    // controls. Since 0.34 opening the spectrum no longer switches the analyzer on.
-    // All parameters: index, default, minimum, maximum, step, name, choices.
-    // Never renumber or remove one: projects and automation refer to them by index ("s1" .. "s25").
-    const AlfredParamInfo kParams[] = {
-        { 1, 0.0, -60.0, 24.0, 0.1, "Signal (dB)", nullptr },
-        { 2, 0.0, -60.0, 24.0, 0.1, "Noise (dB)", nullptr },
-        { 3, 0.0, -60.0, 24.0, 0.1, "Reverb (dB)", nullptr },
-        { 4, 1.0, 0.0, 1.0, 1.0, "Power", "Off|On" },
-        { 5, 0.0, 0.0, 7.0, 1.0, "Solo", "None|Signal|Noise|Signal+Noise|Reverb|Signal+Reverb|Noise+Reverb|All" },
-        { 6, 0.0, 0.0, 1.0, 1.0, "Mute Signal", "Off|On" },
-        { 7, 0.0, 0.0, 1.0, 1.0, "Mute Noise", "Off|On" },
-        { 8, 0.0, 0.0, 1.0, 1.0, "Mute Reverb", "Off|On" },
-        { 9, 0.0, 0.0, 1.0, 1.0, "View", "Basic|Expert" },
-        { 10, 0.0, -12.0, 12.0, 0.1, "Noise Threshold (dB)", nullptr },
-        { 11, 0.0, -12.0, 12.0, 0.1, "Tonal Threshold (dB)", nullptr },
-        { 12, 0.0, -12.0, 12.0, 0.1, "Threshold 20-120 Hz (dB)", nullptr },
-        { 13, 0.0, -12.0, 12.0, 0.1, "Threshold 120-500 Hz (dB)", nullptr },
-        { 14, 0.0, -12.0, 12.0, 0.1, "Threshold 500 Hz-2 kHz (dB)", nullptr },
-        { 15, 0.0, -12.0, 12.0, 0.1, "Threshold 2-6 kHz (dB)", nullptr },
-        { 16, 0.0, -12.0, 12.0, 0.1, "Threshold 6-20 kHz (dB)", nullptr },
-        { 17, 0.0, 0.0, 100.0, 0.1, "Enhance (%)", nullptr },
-        { 18, 0.0, 0.0, 1.0, 1.0, "Theme", "Dark|Light" },
-        { 19, 0.0, 0.0, 3.0, 1.0, "Delta", "None|Signal|Noise|Reverb" },
-        { 20, 0.0, 0.0, 1.0, 1.0, "Mode", "Voice|SFX" },
-        { 21, 50.0, 0.0, 100.0, 0.1, "Preserve Transients (%)", nullptr },
-        { 22, 0.0, 0.0, 1.0, 1.0, "Analyzer", "Off|On" },
-        { 23, 0.0, 0.0, 1.0, 1.0, "Spectrum", "Folded|Open" },
-        // Why (2026-12-13, 0.55, Bernd: "real time only, remove all offline features"): Restore and Sidon were not real
-        // time, and Restore was not good enough; Voice mode runs the neural engine for good because Bernd found it
-        // unusable without (strong artifacts).
-        // 24 and 25 are kept so old projects and automation still load, but since 0.55 they change nothing: Voice
-        // mode always runs the neural engine, and Enhance is always the classic, real-time one.
-        { 24, 0.0, 0.0, 1.0, 1.0, "Voice Engine (unused)", "Classic|Neural" },
-        { 25, 0.0, 0.0, 2.0, 1.0, "Enhance Model (unused)", "Classic|Restore|Sidon" },
-    };
 } // namespace
 
 // =====================================================================================================================
 // Setup
 // =====================================================================================================================
-
-const AlfredParamInfo* AlfredProcessor::paramInfo(int& count)
-{
-    count = kNumParams;
-    return kParams;
-}
 
 // Stereo in, stereo out (mono works too). Every parameter becomes a JUCE parameter; the host's bypass is an
 // extra one, linked to the power button.
@@ -79,9 +35,8 @@ AlfredProcessor::AlfredProcessor()
                          .withInput("Input", juce::AudioChannelSet::stereo(), true)
                          .withOutput("Output", juce::AudioChannelSet::stereo(), true))
 {
-    for (const auto& s : kParams)
+    for (const auto& s : AlfredParams::kList)
     {
-        values[s.index] = s.def;
         const juce::String id = "s" + juce::String(s.index);
         juce::RangedAudioParameter* p = nullptr;
         if (s.choices)
@@ -91,22 +46,20 @@ AlfredProcessor::AlfredProcessor()
                                               juce::NormalisableRange<float>((float)s.lo, (float)s.hi, (float)s.step),
                                               (float)s.def);
         addParameter(p);
-        params.push_back(p);
-        lastParam.push_back(p->getValue());
-        inGesture.push_back(0);
+        hostParams.push_back({ p, p->getValue() });
     }
 
     // Why (2026-11-25, 0.35; kept in 0.45 when the power button moved before VOICE / SFX): the power button and the
     // host's bypass always show the same state.
-    // the host's bypass and the power button (parameter 4) follow each other
+    // the host's bypass and the power button follow each other
     bypassParam = new juce::AudioParameterBool(juce::ParameterID{ "bypass", 1 }, "Bypass", false);
     addParameter(bypassParam);
-    powerParam = params[3];
+    powerParam = hostParam(pPower).param;
     powerParam->addListener(&powerListener);
     bypassParam->addListener(&bypassListener);
 
     // a first state at a default rate; the real rate arrives with prepareToPlay
-    dsp.block(engineParams(true), false, false);
+    dsp.block(values.forEngine(), false, false);
     dsp.prepare(srate);
     setLatencySamples(dsp.latency());
     reportedLatency = dsp.latency(); // the neural engine adds its own latency once it is loaded (prepareToPlay)
@@ -128,21 +81,12 @@ bool AlfredProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
     return out == juce::AudioChannelSet::stereo() || out == juce::AudioChannelSet::mono();
 }
 
-// Why the fallback (2026-12-13, 0.55): when the files are missing, Voice mode still works with the classic engine and
-// the interface says so in red.
-// The neural engine's weights are installed once for all plug-in formats:
+// Where the neural engine's files may be, in order: the folder named by the environment variable, then the ones for all
+// users, then for this user. The installer puts them, once for all plug-in formats, in
 //   macOS    /Library/Application Support/dmajorsound/Alfred
 //   Windows  C:\ProgramData\dmajorsound\Alfred
-// (or the folder named by the environment variable ALFRED_NEURAL_DIR). Without them Alfred runs its classic engine
-// in Voice mode too, and the interface says the files are missing.
-// Looked for once, on the first prepareToPlay.
-void AlfredProcessor::loadNeural()
+juce::Array<juce::File> AlfredProcessor::neuralFolders()
 {
-    if (neuralTried)
-        return;
-    neuralTried = true;
-
-    // the folders to look in, in order: the environment variable, then for all users, then for this user
     juce::Array<juce::File> dirs;
     const juce::String env = juce::SystemStats::getEnvironmentVariable("ALFRED_NEURAL_DIR", {});
     if (env.isNotEmpty())
@@ -156,10 +100,22 @@ void AlfredProcessor::loadNeural()
     dirs.add(common.getChildFile("dmajorsound/Alfred"));
     dirs.add(user.getChildFile("dmajorsound/Alfred"));
 #endif
+    return dirs;
+}
+
+// Why the fallback (2026-12-13, 0.55): when the files are missing, Voice mode still works with the classic engine and
+// the interface says so in red.
+// Loads the neural engine's weights. Without them Alfred runs its classic engine in Voice mode too, and the interface
+// says the files are missing. Looked for once, on the first prepareToPlay.
+void AlfredProcessor::loadNeural()
+{
+    if (neuralTried)
+        return;
+    neuralTried = true;
 
     // the first folder with the DeepFilterNet3 weights
     juce::String problems;
-    for (const auto& d : dirs)
+    for (const auto& d : neuralFolders())
     {
         const juce::File model = d.getChildFile("deepfilternet3_48k.bin");
         if (!model.existsAsFile())
@@ -167,16 +123,14 @@ void AlfredProcessor::loadNeural()
         std::string error;
         try
         {
-            dfnModel = DfnModel::load(model.getFullPathName().toStdString(), error);
-            if (dfnModel != nullptr)
+            if (auto weights = DfnModel::load(model.getFullPathName().toStdString(), error))
             {
-                neural = std::make_unique<DfnVoice>(dfnModel);
+                neural = std::make_unique<DfnVoice>(std::move(weights));
                 return;
             }
         }
         catch (const std::exception& e)
         {
-            dfnModel = nullptr;
             error = e.what();
         }
         problems << " " << model.getFullPathName() << " could not be read (" << juce::String(error) << ").";
@@ -229,8 +183,8 @@ void AlfredProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
     {
         if (!front)
         {
-            atRate = std::make_unique<VoiceAtRate<DfnVoice>>(*neural);
-            front = std::make_unique<VoiceFront<VoiceAtRate<DfnVoice>>>(*atRate);
+            atRate = std::make_unique<NeuralAtRate>(*neural);
+            front = std::make_unique<VoiceFront<NeuralAtRate>>(*atRate);
         }
         atRate->setRate(sampleRate);
         front->prepare(sampleRate, juce::jmin(2, juce::jmax(1, getTotalNumInputChannels())), samplesPerBlock);
@@ -256,82 +210,61 @@ void AlfredProcessor::prepareToPlay(double sampleRate, int samplesPerBlock)
 // Parameters
 // =====================================================================================================================
 
-double AlfredProcessor::toNorm(int i, double v) const
-{
-    return params[(size_t)i]->convertTo0to1((float)v);
-}
-
-double AlfredProcessor::fromNorm(int i, double n) const
-{
-    return (double)params[(size_t)i]->convertFrom0to1((float)n);
-}
-
+// A host change of a parameter goes to its value; the exact value is kept as long as the host only echoes it.
 void AlfredProcessor::syncParamsFromHost()
 {
-    // A host change of a parameter goes to its value; the exact value is kept as long as the host only echoes it
-    for (int i = 0; i < kNumParams; ++i)
+    for (int i = 1; i <= AlfredParams::kCount; ++i)
     {
-        const float p = params[(size_t)i]->getValue();
-        if (!juce::exactlyEqual(p, lastParam[(size_t)i]))
+        HostParam& h = hostParam(i);
+        const float p = h.param->getValue();
+        if (!juce::exactlyEqual(p, h.last))
         {
-            lastParam[(size_t)i] = p;
-            values[kParams[i].index] = fromNorm(i, p);
+            h.last = p;
+            values[i] = (double)h.param->convertFrom0to1(p);
         }
     }
+}
+
+// Sets a value that does not come from the host (a preset, a project). It stays exact: the host will only echo it.
+void AlfredProcessor::setAndNote(int index, double v)
+{
+    HostParam& h = hostParam(index);
+    values[index] = v;
+    h.last = h.param->convertTo0to1((float)v);
+}
+
+void AlfredProcessor::notifyHost(const std::vector<int>& indices)
+{
+    for (int i : indices)
+        hostParam(i).param->setValueNotifyingHost(hostParam(i).last);
 }
 
 // Called by the interface (message thread) after it set values: bit n is parameter n + 1. Opens a change gesture
 // if none is open, sends the value to the host, and closes the gesture when endTouch is set.
 void AlfredProcessor::touch(uint64_t mask, bool endTouch)
 {
-    for (int i = 0; i < kNumParams; ++i)
+    for (int i = 1; i <= AlfredParams::kCount; ++i)
     {
-        const int bit = kParams[i].index - 1;
-        if (!((mask >> bit) & 1))
+        if (!((mask >> (i - 1)) & 1))
             continue;
 
-        auto* p = params[(size_t)i];
-        const float n = (float)toNorm(i, values[kParams[i].index]);
-        lastParam[(size_t)i] = n;
-        if (!inGesture[(size_t)i])
+        HostParam& h = hostParam(i);
+        const float n = h.param->convertTo0to1((float)values[i]);
+        h.last = n;
+        if (!h.inGesture)
         {
-            p->beginChangeGesture();
-            inGesture[(size_t)i] = 1;
+            h.param->beginChangeGesture();
+            h.inGesture = true;
         }
-        p->setValueNotifyingHost(n);
-        lastParam[(size_t)i] = p->getValue(); // so syncParamsFromHost does not take the echo for a change
+        h.param->setValueNotifyingHost(n);
+        h.last = h.param->getValue(); // so syncParamsFromHost does not take the echo for a change
 
         if (endTouch)
         {
-            p->endChangeGesture();
-            inGesture[(size_t)i] = 0;
+            h.param->endChangeGesture();
+            h.inGesture = false;
         }
     }
-}
-
-// The parameter values as the sound engine wants them. power: false while the host bypasses the plug-in.
-AlfredDsp::Params AlfredProcessor::engineParams(bool power) const
-{
-    AlfredDsp::Params p;
-    p.signalDb = values[1];
-    p.noiseDb = values[2];
-    p.reverbDb = values[3];
-    p.power = power && values[4] >= 0.5;
-    p.solo = (int)values[5];
-    p.muteSignal = values[6] >= 0.5;
-    p.muteNoise = values[7] >= 0.5;
-    p.muteReverb = values[8] >= 0.5;
-    p.noiseThrDb = values[10];
-    p.tonalThrDb = values[11];
-    for (int b = 0; b < 5; ++b)
-        p.bandThrDb[b] = values[12 + b];
-    p.enhance = values[17];
-    p.delta = (int)values[19];
-    p.sfx = values[20] >= 0.5;
-    p.preserve = values[21];
-    // the analyzer averages its spectra only while the interface shows them
-    p.analyzer = values[22] >= 0.5 && values[23] >= 0.5;
-    return p;
 }
 
 // Message thread: what the audio thread may not do itself (report latency) and the link between
@@ -398,13 +331,22 @@ juce::String AlfredProcessor::aboutText() const
     s << "Session: " << (int)srate << " Hz, " << blockSize << " samples per block, latency " << getLatencySamples()
       << " samples\n";
     s << "Neural engine: " << (extNeural.load() == 1 ? "ready" : "files missing") << "\n";
-    s << "Mode: " << (values[20] >= 0.5 ? "SFX" : "Voice") << "\n";
+    s << "Mode: " << (values.isOn(pMode) ? "SFX" : "Voice") << "\n";
     return s;
 }
 
 // =====================================================================================================================
 // Audio
 // =====================================================================================================================
+
+// Whether the host's transport is running.
+bool AlfredProcessor::transportPlaying()
+{
+    if (auto* ph = getPlayHead())
+        if (auto pos = ph->getPosition())
+            return pos->getIsPlaying();
+    return false;
+}
 
 // One block, for float and double buffers. bypassed: the host called processBlockBypassed.
 template <typename T>
@@ -419,15 +361,13 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
 
     // the host's bypass runs the plug-in with its power off: the input comes out delayed by the latency, so
     // switching causes no jump in timing (the bypass parameter itself is linked to the power button)
-    powerNow = !bypassed && values[4] >= 0.5;
+    AlfredDsp::Params settings = values.forEngine();
+    settings.power = settings.power && !bypassed;
 
     // Why (2026-11-25, 0.32): the same audio rendered from the same place must give the same samples every time.
     // ---- the transport: a new start makes the neural engine forget what it heard before, as the classic engine
     // does, so a render always begins from the same state
-    bool playing = false;
-    if (auto* ph = getPlayHead())
-        if (auto pos = ph->getPosition())
-            playing = pos->getIsPlaying();
+    const bool playing = transportPlaying();
     if (playing && !wasPlaying && front)
         front->reset();
     wasPlaying = playing;
@@ -437,98 +377,110 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
     // network's files are missing, Voice mode falls back to the classic engine and the interface says so.
     extNeural = neural != nullptr ? 1 : 2;
     // when the neural engine delivers the voice, the classic engine must not look for noise in it a second time
-    const bool neuralOn = frontInPath() && powerNow && values[20] < 0.5;
-    dsp.block(engineParams(!bypassed), playing, neuralOn);
+    const bool neuralOn = frontInPath() && settings.power && !settings.sfx;
+    dsp.block(settings, playing, neuralOn);
 
     // ---- the samples (mono runs as left = right)
     T* l = buffer.getWritePointer(0);
     T* r = nch > 1 ? buffer.getWritePointer(1) : nullptr;
-
-    if (!frontInPath())
-    {
-        // ---- the classic engine alone, sample by sample (only when the network's files are missing)
-        for (int i = 0; i < n; ++i)
-        {
-            double a = (double)l[i], b = r ? (double)r[i] : (double)l[i];
-            dsp.processSample(a, b);
-            l[i] = (T)a;
-            if (r)
-                r[i] = (T)b;
-        }
-    }
+    if (frontInPath())
+        runWithFront(l, r, n, settings.power, neuralOn);
     else
-    {
-        // ---- with the neural voice engine in front: the network's voice goes through the classic engine, and what
-        // the network took away comes back at the level of the Noise fader. In SFX mode the network only passes
-        // the input through, delayed, so the plug-in's delay stays the same in both modes.
-        double levelHi, levelLo;
-        VoiceFront<VoiceAtRate<DfnVoice>>::levels(dsp.noiseGain(), (int)(values[19] + 0.5), powerNow, levelHi, levelLo);
-        const int cap = front->capacity();
-
-        for (int start = 0; start < n; start += cap)
-        {
-            const int len = juce::jmin(cap, n - start);
-            for (int i = 0; i < len; ++i)
-            {
-                nIn[0][(size_t)i] = (float)l[start + i];
-                if (r)
-                    nIn[1][(size_t)i] = (float)r[start + i];
-            }
-
-            // the network splits the block: the voice goes on to the classic engine
-            const float* ip[2] = { nIn[0].data(), nIn[1].data() };
-            double* cp[2] = { nCore[0].data(), nCore[1].data() };
-            front->pre(ip, cp, len, neuralOn);
-
-            for (int i = 0; i < len; ++i)
-            {
-                double a = cp[0][i], b = r ? cp[1][i] : cp[0][i];
-                dsp.processSample(a, b);
-                cp[0][i] = a;
-                if (r)
-                    cp[1][i] = b;
-            }
-            front->post(cp, len, levelHi, levelLo, dsp.latency()); // the rest is mixed back in
-
-            for (int i = 0; i < len; ++i)
-            {
-                l[start + i] = (T)cp[0][i];
-                if (r)
-                    r[start + i] = (T)cp[1][i];
-            }
-        }
-    }
+        runClassic(l, r, n);
 
     // any extra output channels stay silent
     for (int ch = nch; ch < buffer.getNumChannels(); ++ch)
         buffer.clear(ch, 0, n);
 
-    // Why (2026-12-14, 0.56, Bernd's request for an error log): broken output is now silenced instead of passed to the
-    // host, and it counts as a real error. Overload only counts as a warning: Bernd wants only serious problems to
-    // blink, nothing should distract while working.
-    // ---- faults for the error log. Invalid samples (which would be a bug) never reach the host: the block is
-    // silenced. A block that took longer than its own duration means the computer can not keep up (only counted
-    // in real time; an offline render may take as long as it likes).
-    bool finite = true;
-    for (int ch = 0; ch < nch && finite; ++ch)
+    checkBlock(buffer, nch, t0);
+    reportLatencyChange();
+}
+
+// The classic engine alone, sample by sample (only when the network's files are missing). r: nullptr for mono.
+template <typename T>
+void AlfredProcessor::runClassic(T* l, T* r, int n)
+{
+    for (int i = 0; i < n; ++i)
+    {
+        double a = (double)l[i], b = r ? (double)r[i] : a;
+        dsp.processSample(a, b);
+        l[i] = (T)a;
+        if (r)
+            r[i] = (T)b;
+    }
+}
+
+// With the neural voice engine in front: the network's voice goes through the classic engine, and what the network
+// took away comes back at the level of the Noise fader. In SFX mode the network only passes the input through,
+// delayed, so the plug-in's delay stays the same in both modes. r: nullptr for mono.
+template <typename T>
+void AlfredProcessor::runWithFront(T* l, T* r, int n, bool power, bool neuralOn)
+{
+    double levelHi, levelLo;
+    VoiceFront<NeuralAtRate>::levels(dsp.noiseGain(), (int)(values[pDelta] + 0.5), power, levelHi, levelLo);
+    const int cap = front->capacity();
+
+    const float* ip[2] = { nIn[0].data(), nIn[1].data() };
+    double* cp[2] = { nCore[0].data(), nCore[1].data() };
+    for (int start = 0; start < n; start += cap)
+    {
+        const int len = juce::jmin(cap, n - start);
+        for (int i = 0; i < len; ++i)
+        {
+            nIn[0][(size_t)i] = (float)l[start + i];
+            if (r)
+                nIn[1][(size_t)i] = (float)r[start + i];
+        }
+
+        // the network splits the block: the voice goes on to the classic engine
+        front->pre(ip, cp, len, neuralOn);
+        for (int i = 0; i < len; ++i)
+        {
+            double a = cp[0][i], b = r ? cp[1][i] : a;
+            dsp.processSample(a, b);
+            cp[0][i] = a;
+            if (r)
+                cp[1][i] = b;
+        }
+        front->post(cp, len, levelHi, levelLo, dsp.latency()); // the rest is mixed back in
+
+        for (int i = 0; i < len; ++i)
+        {
+            l[start + i] = (T)cp[0][i];
+            if (r)
+                r[start + i] = (T)cp[1][i];
+        }
+    }
+}
+
+// Why (2026-12-14, 0.56, Bernd's request for an error log): broken output is now silenced instead of passed to the
+// host, and it counts as a real error. Overload only counts as a warning: Bernd wants only serious problems to
+// blink, nothing should distract while working.
+// Faults for the error log. Invalid samples (which would be a bug) never reach the host: the block is silenced. A
+// block that took longer than its own duration means the computer can not keep up (only counted in real time; an
+// offline render may take as long as it likes). startTicks: when the block began.
+template <typename T>
+void AlfredProcessor::checkBlock(juce::AudioBuffer<T>& buffer, int channels, juce::int64 startTicks)
+{
+    const int n = buffer.getNumSamples();
+    auto finite = [&](int ch)
     {
         const T* p = buffer.getReadPointer(ch);
-        for (int i = 0; i < n; ++i)
-            if (!std::isfinite((double)p[i]))
-            {
-                finite = false;
-                break;
-            }
-    }
+        return std::all_of(p, p + n, [](T v) { return std::isfinite(v); });
+    };
+
     bool report = false;
-    if (!finite)
-    {
-        buffer.clear();
-        report = faultNonFinite.fetch_add(1) == 0;
-    }
+    for (int ch = 0; ch < channels; ++ch)
+        if (!finite(ch))
+        {
+            buffer.clear();
+            report = faultNonFinite.fetch_add(1) == 0;
+            break;
+        }
+
     if (!isNonRealtime() && n > 0)
     {
-        const double took = juce::Time::highResolutionTicksToSeconds(juce::Time::getHighResolutionTicks() - t0);
+        const double took = juce::Time::highResolutionTicksToSeconds(juce::Time::getHighResolutionTicks() - startTicks);
         if (took > (double)n / srate)
         {
             // a single slow block (the first after a start, the system busy for a moment) is no fault: the message
@@ -539,8 +491,11 @@ void AlfredProcessor::process(juce::AudioBuffer<T>& buffer, bool bypassed)
     }
     if (report)
         triggerAsyncUpdate();
+}
 
-    // a changed delay is reported from the message thread
+// A changed delay is reported to the host from the message thread.
+void AlfredProcessor::reportLatencyChange()
+{
     const int lat = dsp.latency() + neuralLatency();
     if (lat != reportedLatency)
     {
@@ -599,20 +554,12 @@ void AlfredProcessor::setCurrentProgram(int index)
     if (index < 0 || index >= AlfredPresets::kCount || index == getCurrentProgram())
         return;
 
-    std::vector<int> touched;
     {
         const juce::SpinLock::ScopedLockType lock(stateLock);
-        for (const auto& v : AlfredPresets::kSound)
-            for (int i = 0; i < kNumParams; ++i)
-                if (kParams[i].index == v.index)
-                {
-                    values[v.index] = AlfredPresets::valueOf(index, v.index);
-                    lastParam[(size_t)i] = (float)toNorm(i, values[v.index]);
-                    touched.push_back(i);
-                }
+        for (int i : AlfredPresets::kSound)
+            setAndNote(i, AlfredPresets::valueOf(index, i));
     }
-    for (int i : touched)
-        params[(size_t)i]->setValueNotifyingHost(lastParam[(size_t)i]);
+    notifyHost({ std::begin(AlfredPresets::kSound), std::end(AlfredPresets::kSound) });
 }
 
 // =====================================================================================================================
@@ -625,21 +572,20 @@ void AlfredProcessor::getStateInformation(juce::MemoryBlock& dest)
 {
     juce::MemoryOutputStream out(dest, false);
     std::vector<float> ser;
-    std::vector<double> vals;
+    AlfredParams::Values vals;
     {
         const juce::SpinLock::ScopedLockType lock(stateLock);
-        for (const auto& s : kParams)
-            vals.push_back(values[s.index]);
+        vals = values;
         dsp.saveState(ser);
     }
 
     out.writeInt((int)kStateMagic);
     out.writeInt(kStateVersion);
-    out.writeInt(kNumParams);
-    for (int i = 0; i < kNumParams; ++i)
+    out.writeInt(AlfredParams::kCount);
+    for (int i = 1; i <= AlfredParams::kCount; ++i)
     {
-        out.writeInt(kParams[i].index);
-        out.writeDouble(vals[(size_t)i]);
+        out.writeInt(i);
+        out.writeDouble(vals[i]);
     }
     out.writeInt((int)ser.size());
     for (float f : ser)
@@ -674,20 +620,17 @@ void AlfredProcessor::setStateInformation(const void* data, int size)
     std::vector<int> touched;
     {
         const juce::SpinLock::ScopedLockType lock(stateLock);
-        for (auto& [idx, v] : vals)
-            for (int i = 0; i < kNumParams; ++i)
-                if (kParams[i].index == idx)
-                {
-                    values[idx] = v;
-                    lastParam[(size_t)i] = (float)toNorm(i, v);
-                    touched.push_back(i);
-                }
+        for (const auto& [index, v] : vals)
+            if (AlfredParams::Values::valid(index))
+            {
+                setAndNote(index, v);
+                touched.push_back(index);
+            }
         dsp.loadState(ser.data(), ser.size());
     }
 
-    // tell the host the loaded values (the exact values stay: lastParam already matches)
-    for (int i : touched)
-        params[(size_t)i]->setValueNotifyingHost(lastParam[(size_t)i]);
+    // tell the host the loaded values (the exact values stay: the host's side already matches)
+    notifyHost(touched);
 }
 
 // =====================================================================================================================

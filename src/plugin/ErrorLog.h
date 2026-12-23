@@ -80,7 +80,6 @@ public:
         while ((int)entries.size() > kKeep)
             entries.pop_front();
         file().appendText(lineOf(e) + "\n", false, false, "\n");
-        ++changes;
     }
 
     // Errors newer than the last time the log was opened. Only errors count (and make the footer note blink):
@@ -101,7 +100,6 @@ public:
         const juce::ScopedLock sl(lock);
         seenUntil = entries.empty() ? juce::Time::currentTimeMillis() : entries.back().time;
         seenFile().replaceWithText(juce::String(seenUntil));
-        ++changes;
     }
 
     // Empties the log (memory and file).
@@ -112,7 +110,6 @@ public:
         file().replaceWithText({});
         seenUntil = juce::Time::currentTimeMillis();
         seenFile().replaceWithText(juce::String(seenUntil));
-        ++changes;
     }
 
     // a copy of the entries, oldest first
@@ -121,9 +118,6 @@ public:
         const juce::ScopedLock sl(lock);
         return std::vector<Entry>(entries.begin(), entries.end());
     }
-
-    // a number that changes with every change of the log (the interface redraws when it does)
-    int version() const { return changes.load(); }
 
     // One entry as a line of text: "2026-12-14 09:12:05.123  ERROR    The neural engine ...". The milliseconds
     // keep the order exact, also for what counts as seen when the file is read back.
@@ -271,5 +265,4 @@ private:
     std::deque<Entry> entries;
     juce::int64 seenUntil = 0; // entries up to this time have been looked at
     juce::File marker;         // this process's "running" marker
-    std::atomic<int> changes{ 0 };
 };

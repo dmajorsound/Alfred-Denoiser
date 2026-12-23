@@ -10,7 +10,8 @@ Built as VST3, AU (macOS) and CLAP.
 | Path | What it is |
 |---|---|
 | `src/dsp/` | The sound engine (`AlfredDsp`): Signal / Noise / Reverb split and noise print (`AlfredDspFrame.cpp` is what happens in one frame, `AlfredDspTuning.h` its constants), room filter (`RoomFilter`), Enhance tone (`EnhanceCurve`). |
-| `src/ui/` | The interface (`AlfredView`), drawn each frame on a small painter (`Canvas`), and the factory presets (`Presets.h`). |
+| `src/common/` | `AlfredParams.h`: the one list of all parameters (numbers, ranges, defaults, names) and what they mean for the sound engine. |
+| `src/ui/` | The interface (`AlfredView`), drawn each frame on a small painter (`Canvas`): one file per area (header, spectrum, parts, input, footer, panels, controls), and the factory presets (`Presets.h`). |
 | `src/plugin/` | JUCE plug-in: parameters, latency, project state, the window, update from GitHub. |
 | `src/neural/` | Neural voice engine (DeepFilterNet3 in C++) in front of the sound engine; Voice mode always uses it. The network works at 48 kHz; `RateBridge.h` converts for it at any other session rate. |
 | `src/core/` | FFT from WDL. |

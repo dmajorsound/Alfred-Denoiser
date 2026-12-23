@@ -37,6 +37,12 @@ set(ALFRED_DSP_SOURCES
     src/core/fft.c)
 set(ALFRED_UI_SOURCES
     src/ui/AlfredView.cpp
+    src/ui/AlfredViewControls.cpp
+    src/ui/AlfredViewFooter.cpp
+    src/ui/AlfredViewInput.cpp
+    src/ui/AlfredViewPanels.cpp
+    src/ui/AlfredViewParts.cpp
+    src/ui/AlfredViewSpectrum.cpp
     src/ui/Canvas.cpp)
 
 juce_add_plugin(Alfred

@@ -13,6 +13,8 @@
 
 #pragma once
 
+#include "../common/AlfredParams.h"
+
 #include <cmath>
 
 namespace AlfredPresets
@@ -27,34 +29,46 @@ namespace AlfredPresets
     struct Preset
     {
         const char* name;
-        Value values[6]; // up to six values that differ from the defaults; index 0 ends the list
+        const char* hint; // what the interface says about it
+        Value values[6];  // up to six values that differ from the defaults; index 0 ends the list
     };
 
-    // the parameters a preset sets, with their defaults
+    // the parameters a preset sets
+    inline constexpr int kSound[] = { pSignal,     pNoise,    pReverb,   pSolo,  pMuteSignal, pMuteNoise,
+                                      pMuteReverb, pNoiseThr, pTonalThr, pBand1, pBand2,      pBand3,
+                                      pBand4,      pBand5,    pEnhance,  pDelta, pMode,       pPreserve };
+
     // clang-format off
-    inline constexpr Value kSound[] = {
-        { 1, 0 },  { 2, 0 },  { 3, 0 },                         // Signal, Noise, Reverb (dB)
-        { 5, 0 },  { 6, 0 },  { 7, 0 },  { 8, 0 },              // solo; mute Signal, Noise, Reverb
-        { 10, 0 }, { 11, 0 },                                   // noise and tonal threshold (dB)
-        { 12, 0 }, { 13, 0 }, { 14, 0 }, { 15, 0 }, { 16, 0 }, // band thresholds (dB)
-        { 17, 0 }, { 19, 0 }, { 20, 0 }, { 21, 50 },            // Enhance (%), delta, Mode (1 = SFX), Preserve (%)
-    };
-
     // The list. The values are starting points, to be tuned by ear.
     inline constexpr Preset kList[] = {
-        { "Default",                     { } },
-        { "Dialog: Light Cleanup",       { { 2, -10 } } },
-        { "Dialog: Exterior / Traffic",  { { 2, -18 }, { 21, 60 } } },
-        { "Dialog: Hum / AC",            { { 2, -20 }, { 11, 4 } } },
-        { "Dialog: Dry the Room",        { { 3, -12 }, { 2, -6 } } },
-        { "Voice-Over / ADR Polish",     { { 2, -15 }, { 3, -6 }, { 17, 40 } } },
-        { "SFX: Field Recording",        { { 20, 1 }, { 2, -12 }, { 21, 80 } } },
-        { "Room Tone Extract",           { { 6, 1 }, { 8, 1 } } },
+        { "Default",
+          "Default: every part as it is recorded.",
+          { } },
+        { "Dialog: Light Cleanup",
+          "Light cleanup: takes the steady noise down a little.",
+          { { pNoise, -10 } } },
+        { "Dialog: Exterior / Traffic",
+          "Exterior: takes traffic and wind noise down, keeps consonants and hits.",
+          { { pNoise, -18 }, { pPreserve, 60 } } },
+        { "Dialog: Hum / AC",
+          "Hum and air conditioning: takes steady tones and hiss down.",
+          { { pNoise, -20 }, { pTonalThr, 4 } } },
+        { "Dialog: Dry the Room",
+          "Dry the room: takes the reverb down, the noise a little.",
+          { { pReverb, -12 }, { pNoise, -6 } } },
+        { "Voice-Over / ADR Polish",
+          "Voice-over and ADR: less noise and room, a closer studio voice.",
+          { { pNoise, -15 }, { pReverb, -6 }, { pEnhance, 40 } } },
+        { "SFX: Field Recording",
+          "Field recording (SFX mode): any sound stays, the steady noise goes down.",
+          { { pMode, 1 }, { pNoise, -12 }, { pPreserve, 80 } } },
+        { "Room Tone Extract",
+          "Room tone: only the steady noise remains, to fill gaps in the background.",
+          { { pMuteSignal, 1 }, { pMuteReverb, 1 } } },
     };
     // clang-format on
 
     inline constexpr int kCount = (int)(sizeof(kList) / sizeof(kList[0]));
-    inline constexpr int kSoundCount = (int)(sizeof(kSound) / sizeof(kSound[0]));
 
     // The value preset p gives parameter index (its default when the preset does not name it).
     inline double valueOf(int p, int index)
@@ -62,10 +76,7 @@ namespace AlfredPresets
         for (const Value& v : kList[p].values)
             if (v.index == index)
                 return v.value;
-        for (const Value& v : kSound)
-            if (v.index == index)
-                return v.value;
-        return 0.0;
+        return AlfredParams::info(index).def;
     }
 
     // The preset whose sound the current values are, or -1 (the user changed something since).
@@ -76,8 +87,8 @@ namespace AlfredPresets
         for (int p = 0; p < kCount; ++p)
         {
             bool same = true;
-            for (const Value& v : kSound)
-                if (std::abs(param(v.index) - valueOf(p, v.index)) > 0.05)
+            for (int i : kSound)
+                if (std::abs(param(i) - valueOf(p, i)) > 0.05)
                 {
                     same = false;
                     break;
